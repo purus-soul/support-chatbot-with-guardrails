@@ -1,0 +1,23 @@
+﻿COMPANY: TechStore
+
+TOPIC: Payment Methods
+
+TechStore accepts the following payment methods:
+
+1. UPI
+2. Debit cards
+3. Credit cards
+4. Net banking
+
+Cash on delivery is available only for eligible delivery locations.
+
+Cash on delivery availability depends on the delivery location.
+
+The sample policy does not specify payment gateway processing
+times, failed payment resolution procedures or additional
+payment charges.
+
+The chatbot must not invent these details.
+
+Customers who need payment assistance can contact
+TechStore customer support.

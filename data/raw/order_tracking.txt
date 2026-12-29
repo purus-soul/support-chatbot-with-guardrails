@@ -1,0 +1,17 @@
+﻿COMPANY: TechStore
+
+TOPIC: Order Tracking
+
+Customers can track their orders by logging into their account
+and opening the My Orders section.
+
+Tracking information becomes available after the order is shipped.
+
+Customers should check the My Orders section for the latest
+available tracking information.
+
+If tracking information is not available, customers can contact
+TechStore customer support.
+
+TechStore does not provide live order-status information through
+this sample knowledge base.

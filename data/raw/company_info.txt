@@ -1,0 +1,9 @@
+﻿COMPANY: TechStore
+
+TechStore is a fictional online electronics and consumer products store.
+This document is sample data created for testing an AI customer support chatbot.
+
+The company provides online shopping, order tracking, product returns,
+refund processing and customer support.
+
+All policies in this knowledge base are fictional development examples.

@@ -1,0 +1,19 @@
+﻿COMPANY: TechStore
+
+TOPIC: Refund Policy
+
+Refunds are processed within 5 to 7 business days after
+the returned product passes inspection.
+
+Refunds are sent to the original payment method.
+
+The refund processing period starts after the returned product
+passes inspection.
+
+The sample policy does not specify the inspection duration.
+
+The chatbot must not guarantee a refund before the product
+passes inspection.
+
+Customers who have questions about their refund can contact
+TechStore customer support.

@@ -1,0 +1,16 @@
+﻿COMPANY: TechStore
+
+TOPIC: Shipping Policy
+
+Customers can check available shipping and delivery information
+through their order details.
+
+Tracking information becomes available after the order is shipped.
+
+The exact shipping charges, estimated delivery timelines and
+delivery guarantees are not specified in the current sample policy.
+
+The chatbot must not invent shipping charges or delivery dates.
+
+Customers who need specific shipping information should contact
+TechStore customer support.

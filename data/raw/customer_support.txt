@@ -1,0 +1,26 @@
+﻿COMPANY: TechStore
+
+TOPIC: Customer Support
+
+Customers can contact TechStore customer support through
+the following email address:
+
+support@techstore.example
+
+SUPPORT OPERATING HOURS:
+
+Monday to Saturday
+9:00 AM to 6:00 PM
+
+Customers can contact support for assistance with:
+
+1. Order tracking
+2. Product returns
+3. Refund questions
+4. Payment questions
+5. General customer support enquiries
+
+The sample knowledge base does not specify a customer support
+phone number or a separate live-chat service.
+
+The chatbot must not invent contact information.

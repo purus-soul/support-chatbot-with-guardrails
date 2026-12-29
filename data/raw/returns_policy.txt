@@ -1,0 +1,21 @@
+﻿COMPANY: TechStore
+
+TOPIC: Returns Policy
+
+Customers can return eligible products within 7 days of delivery.
+
+Products must satisfy both of the following conditions:
+
+1. Products must be unused.
+2. Products must be in their original packaging.
+
+Certain clearance products are not eligible for returns.
+
+Customers should verify product eligibility before requesting
+a return.
+
+If a customer is unsure whether a product is eligible,
+they should contact TechStore customer support.
+
+The sample policy does not specify the return pickup procedure.
+The chatbot must not invent a return pickup process.
