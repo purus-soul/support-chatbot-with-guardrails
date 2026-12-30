@@ -1,0 +1,97 @@
+services:
+  ollama:
+    # Pin to a specific version tag (override with an @sha256 digest via OLLAMA_IMAGE).
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.40.26}
+    container_name: support-chatbot-ollama
+    restart: unless-stopped
+    # Intentionally NO published host ports: reachable only inside internal_net.
+    volumes:
+      - ollama_models:/root/.ollama
+    networks:
+      - internal_net
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 4g
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  ollama-pull:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.40.26}
+    container_name: support-chatbot-ollama-pull
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-llama3.2:3b}"]
+    networks:
+      - internal_net
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: support-chatbot-api
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
+    # Bind only to localhost by default; put Caddy/Nginx in front for public HTTPS.
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      # Writable runtime state for auth.db and shared rate_limit.db only.
+      # /app/data/raw remains root-owned and read-only inside the image.
+      - app_runtime:/app/data/runtime
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-60}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+      RATE_LIMIT_BACKEND: sqlite
+      RATE_LIMIT_DB_PATH: /app/data/runtime/rate_limit.db
+      RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-20}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-16384}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      # Fail closed: require email authentication and strong secret in Compose.
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-true}
+      AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET to at least 32 random characters in .env}
+      AUTH_DB_PATH: /app/data/runtime/auth.db
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-86400}
+      ALLOWED_EMAIL_DOMAINS: ${ALLOWED_EMAIL_DOMAINS:-}
+      AUTH_DEV_LOG_OTP: "false"
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    networks:
+      - internal_net
+
+volumes:
+  ollama_models:
+  app_runtime:
+
+networks:
+  internal_net:
+    driver: bridge

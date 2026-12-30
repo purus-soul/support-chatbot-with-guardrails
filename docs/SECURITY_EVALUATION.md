@@ -71,7 +71,7 @@ For verified policies where rules or gaps are explicitly documented in `data/raw
 
 The latest complete test run produced:
 
-**70 passed**
+**87 passed**
 
 The test suite covers:
 

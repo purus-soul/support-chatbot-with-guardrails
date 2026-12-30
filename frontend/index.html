@@ -21,6 +21,14 @@
             </div>
             <div class="header-actions">
                 <span class="security-label">Guardrails enabled</span>
+                <span class="user-badge" id="userBadge" hidden></span>
+                <button
+                    type="button"
+                    id="logoutButton"
+                    class="clear-button"
+                    aria-label="Sign out"
+                    hidden
+                >Sign out</button>
                 <button
                     type="button"
                     id="clearButton"
@@ -30,6 +38,45 @@
                 >New chat</button>
             </div>
         </header>
+
+        <section class="auth-panel" id="authPanel" aria-label="Email sign-in" hidden>
+            <div class="auth-card">
+                <div class="welcome-icon" aria-hidden="true">✉</div>
+                <h2>Sign in with email</h2>
+                <p>Verify your email address with a 6-digit one-time code to access the support assistant.</p>
+
+                <form id="otpRequestForm" class="auth-form">
+                    <label for="emailInput">Email address</label>
+                    <input
+                        type="email"
+                        id="emailInput"
+                        placeholder="you@example.com"
+                        autocomplete="email"
+                        maxlength="254"
+                        required
+                    >
+                    <button type="submit" id="requestOtpButton" class="auth-button">Send verification code</button>
+                </form>
+
+                <form id="otpVerifyForm" class="auth-form" hidden>
+                    <label for="otpInput">6-digit code</label>
+                    <input
+                        type="text"
+                        id="otpInput"
+                        placeholder="123456"
+                        inputmode="numeric"
+                        pattern="[0-9]{6}"
+                        maxlength="6"
+                        autocomplete="one-time-code"
+                        required
+                    >
+                    <button type="submit" id="verifyOtpButton" class="auth-button">Verify &amp; continue</button>
+                    <button type="button" id="changeEmailButton" class="auth-link">Use a different email</button>
+                </form>
+
+                <p class="auth-message" id="authMessage" role="status" aria-live="polite"></p>
+            </div>
+        </section>
 
         <section class="chat-body" id="chatBody" aria-live="polite" aria-label="Conversation">
             <div class="welcome" id="welcomePanel">

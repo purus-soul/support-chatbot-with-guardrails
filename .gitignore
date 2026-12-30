@@ -13,8 +13,10 @@ env/
 .env.*
 !.env.example
 
-# ChromaDB generated database
+# ChromaDB generated database and local auth/rate-limit stores
 data/chroma/
+data/auth.db*
+data/rate_limit.db*
 
 # Test output
 real_guardrail_test_results.json

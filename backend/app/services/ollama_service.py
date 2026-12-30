@@ -4,10 +4,34 @@ import logging
 import re
 import time
 
-from ollama import chat
+from ollama import Client, chat as _default_ollama_chat
 
-from app.config import FALLBACK_RESPONSE, MODEL_NAME
+from app.config import (
+    FALLBACK_RESPONSE,
+    MODEL_NAME,
+    OLLAMA_HOST,
+    OLLAMA_TIMEOUT_SECONDS,
+)
 from app.services.retrieval import retrieve_context
+
+
+# Kept at module level so tests can monkeypatch ollama_service.chat directly.
+chat = _default_ollama_chat
+
+
+def _call_ollama_chat(**kwargs):
+    """
+    Invoke Ollama with explicit host and timeout in production while
+    preserving monkeypatchability of ollama_service.chat in unit tests.
+    """
+    if chat is not _default_ollama_chat:
+        return chat(**kwargs)
+
+    client = Client(
+        host=OLLAMA_HOST,
+        timeout=OLLAMA_TIMEOUT_SECONDS,
+    )
+    return client.chat(**kwargs)
 
 
 logger = logging.getLogger(__name__)
@@ -266,6 +290,62 @@ def answer_known_return_policy(
             )
 
     return " ".join(answer_parts)
+
+
+# --------------------------------------------------
+# DETERMINISTIC ORDER TRACKING POLICY ANSWERING
+# --------------------------------------------------
+
+def answer_known_order_tracking_policy(
+    user_message,
+    context,
+    retrieved_chunks=None,
+):
+    """
+    Return a deterministic response for order-tracking questions when
+    verified order_tracking.txt evidence is present.
+
+    Avoids false negation rejections from the small 3B LLM verifier
+    without weakening the verifier itself.
+    """
+    question = user_message.lower()
+    tracking_terms = ("track", "tracking", "order status", "where is my order")
+
+    if not any(term in question for term in tracking_terms):
+        return None
+
+    required_evidence = (
+        "my orders",
+        "after the order is shipped",
+        "does not provide live order-status",
+    )
+
+    if retrieved_chunks is not None:
+        has_verified_tracking_evidence = any(
+            chunk.get("source") == "order_tracking.txt"
+            and all(
+                term in chunk.get("content", "").lower()
+                for term in required_evidence
+            )
+            for chunk in retrieved_chunks
+            if isinstance(chunk, dict)
+        )
+        if not has_verified_tracking_evidence:
+            return None
+    else:
+        evidence = context.lower()
+        if "order_tracking.txt" not in evidence:
+            return None
+        if not all(term in evidence for term in required_evidence):
+            return None
+
+    return (
+        "I cannot check live order status through this chatbot. "
+        "To track your order, log in to your account and open the "
+        "My Orders section. Tracking information becomes available "
+        "after the order is shipped. If tracking details are unavailable, "
+        "please contact support@techstore.example."
+    )
 
 
 # --------------------------------------------------
@@ -598,7 +678,7 @@ def verify_response(answer, context):
     the answer is rejected.
     """
     try:
-        response = chat(
+        response = _call_ollama_chat(
             model=MODEL_NAME,
             messages=[
                 {
@@ -710,6 +790,23 @@ def generate_response(user_message):
         _set_response_metadata("deterministic_returns", sources, total_ms)
         return return_answer
 
+    # STEP 2b: Deterministic order tracking policy answering
+    tracking_answer = answer_known_order_tracking_policy(
+        user_message,
+        context,
+        retrieved_chunks=retrieved_chunks,
+    )
+
+    if tracking_answer is not None:
+        total_ms = (time.perf_counter() - start_total) * 1000
+        logger.info(
+            "Response mode=deterministic_tracking sources=%s total_ms=%.1f",
+            sources,
+            total_ms,
+        )
+        _set_response_metadata("deterministic_tracking", sources, total_ms)
+        return tracking_answer
+
     # STEP 3: Deterministic unavailable policy answering
     deterministic_answer = answer_known_unavailable_policy(
         user_message,
@@ -730,7 +827,7 @@ def generate_response(user_message):
     # STEP 4: LLM response generation
     generation_start = time.perf_counter()
     try:
-        response = chat(
+        response = _call_ollama_chat(
             model=MODEL_NAME,
             messages=[
                 {

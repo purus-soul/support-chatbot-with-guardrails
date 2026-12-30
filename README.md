@@ -16,7 +16,7 @@ A locally running, retrieval-augmented customer-support chatbot built with **Fas
 - **Local LLM + deterministic post-LLM safety check + independent verifier:** generates responses with Ollama (`llama3.2:3b`), checks output against deterministic leak/claim rules, then verifies support with a second LLM call (`temperature=0`, strict JSON boolean). Fails closed on errors or invalid JSON.
 - **Browser chat UI (`/app`):** dependency-free HTML/CSS/JS interface with safe `textContent` rendering, live `/health` indicator, `Enter`-to-send (`Shift+Enter` newline), character counter, Clear/New chat button, request timeout handling, and per-reply guardrail metadata badges (mode, verified sources, latency).
 - **API validation:** FastAPI/Pydantic validates customer messages (1–2,000 characters), rejecting empty, whitespace-only, missing, oversized, and non-whitespace control-character inputs.
-- **Automated tests & CI:** 70 pytest tests covering API routes, input validation, retrieval, trusted ingestion/chunk integrity, deterministic policies, output safety checks, and fail-closed verification, plus a GitHub Actions CI workflow.
+- **Automated tests & CI:** 87 pytest tests covering API routes, email OTP authentication, CSRF protection, security headers, rate limiting, input validation, retrieval, trusted ingestion/chunk integrity, deterministic policies (returns, order tracking, unavailable gaps), output safety checks, and fail-closed verification, plus a GitHub Actions CI workflow.
 
 ## Architecture
 
@@ -220,7 +220,7 @@ From `backend/`:
 python -m pytest tests -v
 ```
 
-The automated test suite contains **70 tests** covering API routes (including `/app` and `/static/*`), input validation, retrieval ranking/expansion/deduplication, trusted-source ingestion and chunk integrity, deterministic policy rules, post-LLM safety checks, and fail-closed verification.
+The automated test suite contains **87 tests** covering API routes (including `/app` and `/static/*`), email OTP authentication (single-use, lockout, cooldown, anti-enumeration, cookie revocation), CSRF origin checks, security headers, memory & SQLite rate limiting, body-size limits, input validation, retrieval ranking/expansion/deduplication, trusted-source ingestion and chunk integrity, deterministic policy rules (including order tracking), post-LLM safety checks, and fail-closed verification.
 
 ## Live evaluation & retrieval benchmark scripts
 
@@ -271,12 +271,23 @@ Generated JSON reports (`real_guardrail_test_results.json`, `adversarial_test_re
 - [x] Retrieval evaluation benchmark dataset and threshold sweep validating `MAX_DISTANCE = 0.65`.
 - [x] Automated CI workflow running pytest.
 - [x] Pinned compatible dependency ranges and MIT `LICENSE`.
+- [x] Email OTP authentication (`AUTH_REQUIRED=true` in Compose) with signed `HttpOnly` sessions, logout revocation, CSRF checks, and SQLite shared rate limiting.
 - [ ] Expand adversarial prompt-injection tests across paraphrased attacks and additional LLMs.
-- [ ] Add rate limiting, authentication, and structured audit logging for production deployment.
 
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
+
+## Self-hosting (Docker Compose)
+
+To host the API and Ollama together on a VPS (with Ollama isolated on an internal Docker network, non-root runtime, read-only policy files, rate limiting, and strict security headers):
+
+```bash
+cp .env.example .env
+docker compose up --build -d
+```
+
+See [Self-Hosting & Security Guide](docs/HOSTING.md) for server sizing, HTTPS reverse-proxy setup (Caddy), firewall rules, and the full security audit summary.
 
 ## Security Evaluation
 

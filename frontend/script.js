@@ -9,12 +9,25 @@ const clearButton = document.getElementById("clearButton");
 const charCount = document.getElementById("charCount");
 const statusDot = document.getElementById("statusDot");
 const statusText = document.getElementById("statusText");
+const authPanel = document.getElementById("authPanel");
+const otpRequestForm = document.getElementById("otpRequestForm");
+const otpVerifyForm = document.getElementById("otpVerifyForm");
+const emailInput = document.getElementById("emailInput");
+const otpInput = document.getElementById("otpInput");
+const requestOtpButton = document.getElementById("requestOtpButton");
+const verifyOtpButton = document.getElementById("verifyOtpButton");
+const changeEmailButton = document.getElementById("changeEmailButton");
+const authMessage = document.getElementById("authMessage");
+const userBadge = document.getElementById("userBadge");
+const logoutButton = document.getElementById("logoutButton");
 const welcomeTemplate = document.getElementById("welcomePanel")?.cloneNode(true) || null;
 
 let activeController = null;
+let pendingEmail = "";
 
 const MODE_LABELS = {
     deterministic_returns: { label: "Verified policy", cls: "mode-deterministic" },
+    deterministic_tracking: { label: "Verified policy", cls: "mode-deterministic" },
     deterministic_unavailable: { label: "Policy gap notice", cls: "mode-deterministic" },
     verified_llm: { label: "Verified LLM", cls: "mode-verified" },
     fallback: { label: "Safe fallback", cls: "mode-fallback" },
@@ -27,8 +40,45 @@ function updateCharCount() {
 }
 
 function autoResizeInput() {
-    messageInput.style.height = "auto";
-    messageInput.style.height = `${Math.min(messageInput.scrollHeight, 120)}px`;
+    // Adjust rows attribute instead of inline style so strict CSP style-src 'self' holds.
+    const lines = messageInput.value.split("\n").length;
+    messageInput.rows = Math.min(Math.max(lines, 1), 5);
+}
+
+function setAuthMessage(text, isError = false) {
+    authMessage.textContent = text;
+    authMessage.classList.toggle("error", isError);
+}
+
+function showChatView(email = null) {
+    authPanel.hidden = true;
+    chatBody.hidden = false;
+    chatForm.hidden = false;
+    clearButton.hidden = false;
+
+    if (email) {
+        userBadge.textContent = email;
+        userBadge.hidden = false;
+        logoutButton.hidden = false;
+    } else {
+        userBadge.hidden = true;
+        logoutButton.hidden = true;
+    }
+    messageInput.focus();
+}
+
+function showAuthView(notice = "") {
+    authPanel.hidden = false;
+    chatBody.hidden = true;
+    chatForm.hidden = true;
+    clearButton.hidden = true;
+    userBadge.hidden = true;
+    logoutButton.hidden = true;
+    otpRequestForm.hidden = false;
+    otpVerifyForm.hidden = true;
+    otpInput.value = "";
+    setAuthMessage(notice, false);
+    emailInput.focus();
 }
 
 function addMessage(text, type, metadata = null) {
@@ -109,6 +159,17 @@ function resetConversation() {
     messageInput.focus();
 }
 
+async function parseJsonSafely(response) {
+    const rawText = await response.text();
+    if (!rawText) return null;
+
+    try {
+        return JSON.parse(rawText);
+    } catch {
+        return null;
+    }
+}
+
 async function checkHealth() {
     try {
         const response = await fetch("/health");
@@ -121,16 +182,104 @@ async function checkHealth() {
     }
 }
 
-async function parseJsonSafely(response) {
-    const rawText = await response.text();
-    if (!rawText) return null;
-
+async function checkAuthStatus() {
     try {
-        return JSON.parse(rawText);
+        const response = await fetch("/auth/status");
+        const data = await parseJsonSafely(response);
+        if (!response.ok || !data) {
+            showChatView();
+            return;
+        }
+
+        if (data.auth_required && !data.authenticated) {
+            showAuthView();
+        } else {
+            showChatView(data.authenticated ? data.email : null);
+        }
     } catch {
-        return null;
+        showChatView();
     }
 }
+
+otpRequestForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const email = emailInput.value.trim();
+    if (!email) return;
+
+    requestOtpButton.disabled = true;
+    setAuthMessage("Sending verification code...");
+
+    try {
+        const response = await fetch("/auth/request-otp", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email }),
+        });
+        const data = await parseJsonSafely(response);
+
+        if (!response.ok) {
+            throw new Error(data?.detail || "Could not send verification code.");
+        }
+
+        pendingEmail = email;
+        otpRequestForm.hidden = true;
+        otpVerifyForm.hidden = false;
+        otpInput.value = "";
+        otpInput.focus();
+        setAuthMessage(data?.message || "Verification code sent.");
+    } catch (error) {
+        setAuthMessage(error.message || "Could not send verification code.", true);
+    } finally {
+        requestOtpButton.disabled = false;
+    }
+});
+
+otpVerifyForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const code = otpInput.value.trim();
+    if (!pendingEmail || !code) return;
+
+    verifyOtpButton.disabled = true;
+    setAuthMessage("Verifying code...");
+
+    try {
+        const response = await fetch("/auth/verify-otp", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: pendingEmail, code }),
+        });
+        const data = await parseJsonSafely(response);
+
+        if (!response.ok) {
+            throw new Error(data?.detail || "Invalid or expired code.");
+        }
+
+        setAuthMessage("");
+        showChatView(data?.email || pendingEmail);
+    } catch (error) {
+        setAuthMessage(error.message || "Invalid or expired code.", true);
+    } finally {
+        verifyOtpButton.disabled = false;
+    }
+});
+
+changeEmailButton.addEventListener("click", () => {
+    otpRequestForm.hidden = false;
+    otpVerifyForm.hidden = true;
+    otpInput.value = "";
+    setAuthMessage("");
+    emailInput.focus();
+});
+
+logoutButton.addEventListener("click", async () => {
+    try {
+        await fetch("/auth/logout", { method: "POST" });
+    } catch {
+        // Always reset the UI even if logout request fails.
+    }
+    resetConversation();
+    showAuthView("You have been signed out.");
+});
 
 bindSuggestions();
 clearButton.addEventListener("click", resetConversation);
@@ -182,6 +331,11 @@ chatForm.addEventListener("submit", async (event) => {
         const data = await parseJsonSafely(response);
         loadingMessage.remove();
 
+        if (response.status === 401) {
+            showAuthView("Your session expired. Please sign in again.");
+            return;
+        }
+
         if (!response.ok) {
             const detail = data?.detail || `Request failed (HTTP ${response.status}).`;
             throw new Error(detail);
@@ -213,9 +367,12 @@ chatForm.addEventListener("submit", async (event) => {
         }
         sendButton.disabled = false;
         sendButton.textContent = "Send ↑";
-        messageInput.focus();
+        if (!chatForm.hidden) {
+            messageInput.focus();
+        }
     }
 });
 
 checkHealth();
+checkAuthStatus();
 updateCharCount();

@@ -2,6 +2,10 @@
     box-sizing: border-box;
 }
 
+[hidden] {
+    display: none !important;
+}
+
 body {
     margin: 0;
     min-height: 100vh;
@@ -33,6 +37,7 @@ body {
     justify-content: space-between;
     align-items: center;
     gap: 12px;
+    flex-wrap: wrap;
 }
 
 .brand {
@@ -86,6 +91,7 @@ h1 {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
 }
 
 .security-label {
@@ -94,6 +100,18 @@ h1 {
     background: #e7f8f0;
     padding: 7px 10px;
     border-radius: 20px;
+    white-space: nowrap;
+}
+
+.user-badge {
+    font-size: 11px;
+    color: #364fc7;
+    background: #e8edff;
+    padding: 7px 10px;
+    border-radius: 20px;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
@@ -113,6 +131,93 @@ h1 {
     border-color: #6578ed;
     color: #2f43c4;
     background: #f7f8ff;
+}
+
+.auth-panel {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+}
+
+.auth-card {
+    width: 100%;
+    max-width: 380px;
+    text-align: center;
+}
+
+.auth-card h2 {
+    font-size: 22px;
+    margin-bottom: 10px;
+}
+
+.auth-card > p {
+    font-size: 14px;
+    color: #6b7488;
+    line-height: 1.5;
+    margin-bottom: 20px;
+}
+
+.auth-form {
+    display: grid;
+    gap: 10px;
+    text-align: left;
+}
+
+.auth-form label {
+    font-size: 12px;
+    font-weight: bold;
+    color: #45516a;
+}
+
+.auth-form input {
+    width: 100%;
+    border: 1px solid #dce2ec;
+    border-radius: 10px;
+    padding: 12px 13px;
+    font: inherit;
+    font-size: 14px;
+    outline: none;
+}
+
+.auth-form input:focus {
+    border-color: #6478ed;
+}
+
+.auth-button {
+    border: 0;
+    border-radius: 10px;
+    padding: 12px;
+    background: #465fe8;
+    color: white;
+    font-weight: bold;
+    cursor: pointer;
+    margin-top: 4px;
+}
+
+.auth-button:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+.auth-link {
+    border: 0;
+    background: transparent;
+    color: #465fe8;
+    cursor: pointer;
+    font-size: 12px;
+    padding: 4px;
+}
+
+.auth-message {
+    margin-top: 14px;
+    font-size: 13px;
+    min-height: 18px;
+    color: #21664d;
+}
+
+.auth-message.error {
+    color: #a52e36;
 }
 
 .chat-body {
@@ -319,7 +424,6 @@ footer {
 
     .chat-header {
         padding: 14px 16px;
-        flex-wrap: wrap;
     }
 
     .chat-body {

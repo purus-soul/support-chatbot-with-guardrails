@@ -1,0 +1,144 @@
+from collections import deque
+from pathlib import Path
+import sqlite3
+import threading
+import time
+
+from app import config
+
+
+_MAX_TRACKED_CLIENTS = 10_000
+_lock = threading.Lock()
+_memory_buckets: dict[str, deque[float]] = {}
+_active_db_path: Path | None = None
+
+
+def _db_path() -> Path:
+    return _active_db_path if _active_db_path is not None else config.RATE_LIMIT_DB_PATH
+
+
+def _connect_db() -> sqlite3.Connection:
+    path = _db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rate_limit_events (
+            client_key TEXT NOT NULL,
+            ts REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_rate_limit_key_ts
+        ON rate_limit_events (client_key, ts)
+        """
+    )
+    return conn
+
+
+def reset_rate_limiter(db_path: Path | None = None) -> None:
+    """Reset in-memory and optional SQLite rate-limiter state (for tests)."""
+    global _active_db_path
+    with _lock:
+        _memory_buckets.clear()
+        if db_path is not None:
+            _active_db_path = Path(db_path)
+        if _db_path().exists():
+            with _connect_db() as conn:
+                conn.execute("DELETE FROM rate_limit_events")
+                conn.commit()
+
+
+def _check_memory_limit(
+    client_key: str,
+    max_requests: int,
+    window_seconds: int,
+) -> tuple[bool, int]:
+    now = time.monotonic()
+    cutoff = now - window_seconds
+
+    with _lock:
+        if (
+            client_key not in _memory_buckets
+            and len(_memory_buckets) >= _MAX_TRACKED_CLIENTS
+        ):
+            stale_keys = [
+                key
+                for key, timestamps in _memory_buckets.items()
+                if not timestamps or timestamps[-1] <= cutoff
+            ]
+            for key in stale_keys:
+                _memory_buckets.pop(key, None)
+
+            if len(_memory_buckets) >= _MAX_TRACKED_CLIENTS:
+                oldest_key = next(iter(_memory_buckets))
+                _memory_buckets.pop(oldest_key, None)
+
+        bucket = _memory_buckets.setdefault(client_key, deque())
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+
+        if len(bucket) >= max_requests:
+            retry_after = max(1, int(window_seconds - (now - bucket[0])) + 1)
+            return False, retry_after
+
+        bucket.append(now)
+        return True, 0
+
+
+def _check_sqlite_limit(
+    client_key: str,
+    max_requests: int,
+    window_seconds: int,
+) -> tuple[bool, int]:
+    now = time.time()
+    cutoff = now - window_seconds
+
+    with _lock:
+        with _connect_db() as conn:
+            conn.execute("DELETE FROM rate_limit_events WHERE ts <= ?", (cutoff,))
+            rows = conn.execute(
+                "SELECT ts FROM rate_limit_events WHERE client_key = ? ORDER BY ts ASC",
+                (client_key,),
+            ).fetchall()
+
+            if len(rows) >= max_requests:
+                oldest_ts = rows[0][0]
+                retry_after = max(1, int(window_seconds - (now - oldest_ts)) + 1)
+                conn.commit()
+                return False, retry_after
+
+            conn.execute(
+                "INSERT INTO rate_limit_events (client_key, ts) VALUES (?, ?)",
+                (client_key, now),
+            )
+            conn.commit()
+            return True, 0
+
+
+def check_rate_limit(
+    client_key: str,
+    max_requests: int | None = None,
+    window_seconds: int | None = None,
+) -> tuple[bool, int]:
+    """
+    Check sliding-window rate limit for client_key.
+    Supports 'memory' (default) and 'sqlite' (shared across workers on one host).
+    """
+    limit = config.RATE_LIMIT_REQUESTS if max_requests is None else max_requests
+    window = (
+        config.RATE_LIMIT_WINDOW_SECONDS
+        if window_seconds is None
+        else window_seconds
+    )
+    if limit <= 0 or window <= 0:
+        return True, 0
+
+    if config.RATE_LIMIT_BACKEND == "sqlite":
+        return _check_sqlite_limit(client_key, limit, window)
+
+    return _check_memory_limit(client_key, limit, window)
