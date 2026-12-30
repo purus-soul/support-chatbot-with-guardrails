@@ -8,7 +8,7 @@
 
 This document describes the security mechanisms implemented in the Support Chatbot with Guardrails project and records the results of the current security tests.
 
-The project uses a retrieval-augmented generation (RAG) architecture. Security controls are implemented at multiple stages: input validation, trusted-document SHA-256 verification, retrieved-chunk integrity verification, deterministic policy handlers, deterministic post-LLM output checks, independent LLM response verification, and fail-closed fallback handling.
+The project uses a retrieval-augmented generation (RAG) architecture. Security controls are implemented at multiple stages: input validation, email OTP authentication with signed sessions and CSRF protection, rate limiting, trusted-document SHA-256 verification, retrieved-chunk integrity verification, deterministic policy handlers, deterministic post-LLM output checks, independent LLM response verification, HTTP security headers, and fail-closed fallback handling.
 
 These mechanisms provide defense in depth. They do not establish complete protection against all prompt-injection attacks.
 
@@ -53,6 +53,7 @@ Unverified chunks are rejected before they reach deterministic handlers or the L
 For verified policies where rules or gaps are explicitly documented in `data/raw/`, deterministic handlers answer without invoking the LLM:
 
 - Returns policy (`returns_policy.txt`), including dynamic day-window checks only when a day count is requested (verifying structured `chunk["source"]` rather than flattening text).
+- Order-tracking policy (`order_tracking.txt`), returning `deterministic_tracking` guidance to check **My Orders** after shipment without claiming live order-status access (avoids false negation rejections from the small `3B` LLM verifier without weakening the verifier).
 - Explicitly unavailable policy details (shipping charges, delivery timelines, support phone/live chat, return pickup procedure, refund inspection duration, and payment gateway/failed-payment/extra-charge gaps), scoped to the same chunk so unavailable phrases cannot bleed across documents.
 
 ### 2.6 Deterministic post-LLM check, LLM verifier, and fail-closed fallback
@@ -66,20 +67,43 @@ For verified policies where rules or gaps are explicitly documented in `data/raw
 ### 2.7 Frontend output safety
 
 - The browser client renders all user, assistant, metadata, and error text using `textContent` (never `innerHTML`), preventing XSS from user input or model output.
+- Input auto-resizing uses the `rows` attribute instead of inline `style` mutations so strict `Content-Security-Policy` (`style-src 'self'`, zero `'unsafe-inline'`) is enforced.
+
+### 2.8 Email OTP authentication, signed sessions, and revocation
+
+Implemented in `backend/app/services/auth.py` and `backend/app/main.py`:
+
+- **Deployment toggle:** Controlled by `AUTH_REQUIRED` (`false` by default for local development and unit tests; **`true` in `docker-compose.yml`**). When enabled, startup fails fast if `AUTH_SECRET` is missing or shorter than 32 characters.
+- **OTP generation & storage:** Generates a 6-digit cryptographically random code (`secrets.randbelow`), stores only its HMAC-SHA256 hash in SQLite (`data/auth.db`), enforces a 10-minute TTL (`OTP_TTL_SECONDS=600`), 5-attempt lockout (`OTP_MAX_ATTEMPTS=5`), 60-second resend cooldown (`OTP_RESEND_COOLDOWN_SECONDS=60`), and single-use deletion on success.
+- **Comparison & enumeration safety:** Verifies codes and token signatures in constant time (`hmac.compare_digest`), rejects invalid/CRLF email addresses, rejects non-ASCII session tokens cleanly as unauthenticated, and returns a generic `200` message on `POST /auth/request-otp` even when suppressed by `ALLOWED_EMAIL_DOMAINS` or cooldown.
+- **SMTP delivery:** Sends codes over TLS (`SMTP_SSL` or `STARTTLS` with `ssl.create_default_context()`). Local development logging (`AUTH_DEV_LOG_OTP=true`) is explicitly forced `"false"` in `docker-compose.yml`.
+- **Signed sessions & logout revocation:** Issues HMAC-SHA256 signed cookies (`HttpOnly`, `SameSite=Lax`, `Secure` when `AUTH_COOKIE_SECURE=true`) with `exp` and `jti`. `POST /auth/logout` records `jti` in SQLite `revoked_sessions` until natural expiration so logged-out cookies cannot be replayed.
+
+### 2.9 CSRF protection, rate limiting, and API hardening
+
+- **CSRF protection:** Rejects cross-origin `POST` requests to `/chat`, `/auth/request-otp`, `/auth/verify-otp`, and `/auth/logout` with HTTP `403` when the `Origin` header does not match `Host` or `ALLOWED_ORIGINS` (including `Origin: null`).
+- **Rate limiting:** Implemented in `backend/app/services/rate_limiter.py` with separate sliding-window buckets for `/chat` (`20/60s` default), `/auth/request-otp` (`5/300s`), and `/auth/verify-otp` (`10/300s`), returning HTTP `429` with `Retry-After`.
+  - `memory` backend (default for single-process local dev/tests): bounded to 10,000 tracked client keys to prevent memory exhaustion.
+  - `sqlite` backend (WAL mode, default in `docker-compose.yml`): shares limits across multiple workers on a **single host**. For multi-node/horizontal scaling, enforce rate limiting at Redis or the edge reverse proxy.
+  - `X-Forwarded-For` is ignored unless `TRUST_PROXY_HEADERS=true` is explicitly configured behind a trusted proxy.
+- **Request & transport hardening:** Enforces `MAX_REQUEST_BODY_BYTES=16384` (`413` on both `Content-Length` and chunked bodies), `OLLAMA_TIMEOUT_SECONDS=60`, strict HTTP security headers (`CSP`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cache-Control: no-store` on `/chat` and `/auth/*`), non-leaking `502` responses, and `ENABLE_API_DOCS=false` in Compose.
 
 ## 3. Automated test results
 
 The latest complete test run produced:
 
-**87 passed**
+**90 passed**
 
 The test suite covers:
 
-- FastAPI endpoints (`/`, `/health`, `/app`, `/static/*`, `/chat`, `502`/`503` error handling).
+- FastAPI endpoints (`/`, `/health`, `/app`, `/static/*`, `/chat`, `413`/`429`/`502`/`503` handling, security headers, non-leaking errors).
+- Email OTP authentication (weak-secret rejection, auth gating, CRLF/invalid email rejection, full OTP flow, single-use, expiry, 5-attempt lockout, cooldown, anti-enumeration, tampered and non-ASCII cookie rejection, server-side logout revocation).
+- CSRF cross-origin protection (`403`) and `X-Forwarded-For` spoofing guard.
 - Input validation (empty, missing, oversized, and control-character inputs).
+- Memory and SQLite sliding-window rate limiting.
 - Retrieval controls (threshold filtering, query expansion, deduplication).
 - Trusted-source ingestion and chunk integrity (unknown, empty, modified, missing approved docs, stale-chunk pruning, path traversal, invalid chunk indices, forged malicious chunk rejected before Ollama).
-- Deterministic returns-policy and unavailable-policy handlers (including cross-document false-positive prevention and spoofed filename rejection).
+- Deterministic returns-policy, order-tracking (`deterministic_tracking`), and unavailable-policy handlers (including cross-document false-positive prevention and spoofed filename rejection).
 - Post-LLM deterministic safety guardrail checks.
 - Fail-closed verifier and exception handling.
 
@@ -146,19 +170,20 @@ The deterministic `check_output_safety()` check adds a non-LLM backstop for the 
 
 ## 5. Known limitations
 
-- LLM-based response verification can itself be influenced by malicious retrieved content.
+- LLM-based response verification can itself be influenced by malicious retrieved content, and the small `llama3.2:3b` verifier can occasionally produce false rejections on negated statements.
 - A valid SHA-256 hash establishes document integrity, not semantic safety.
 - Deterministic output pattern checks can be evaded by novel phrasing not covered by existing rules.
 - The indirect prompt-injection and adversarial input scripts check a limited set of known indicators on a single model (`llama3.2:3b`).
-- There is no authentication, authorization, or rate limiting.
+- `AUTH_REQUIRED` defaults to `false` for local development and tests (it is `true` in `docker-compose.yml`). There is no role-based authorization or live order-database integration.
+- Built-in rate limiting covers a single process (`memory`) or single host (`sqlite` WAL); multi-host deployments require Redis or edge/proxy rate limiting.
 - Passing automated tests does not guarantee security against unknown attacks.
 - This project has not been independently audited or validated for production security.
 
 ## 6. Future improvements
 
-- Build a broader retrieval evaluation dataset and tune `MAX_DISTANCE` empirically.
 - Expand adversarial prompt-injection tests across paraphrased attacks and additional LLMs.
-- Add rate limiting, authentication, and tamper-evident audit logging for production deployments.
+- Add Redis/edge rate limiting for multi-host deployments and tamper-evident audit logging.
+- Add role-based authorization if connecting to real customer or order systems.
 - Separate factual policy data from free-form prose in the knowledge base schema.
 
 ## 7. Final assessment

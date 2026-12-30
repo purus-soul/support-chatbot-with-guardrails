@@ -58,7 +58,9 @@ def _get_client_id(request: Request) -> str:
     if config.TRUST_PROXY_HEADERS:
         forwarded_for = request.headers.get("x-forwarded-for")
         if forwarded_for:
-            return forwarded_for.split(",")[0].strip()
+            first_ip = forwarded_for.split(",")[0].strip()
+            if first_ip:
+                return first_ip
 
     if request.client and request.client.host:
         return request.client.host

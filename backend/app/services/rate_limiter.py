@@ -1,4 +1,5 @@
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
 import threading
@@ -17,27 +18,35 @@ def _db_path() -> Path:
     return _active_db_path if _active_db_path is not None else config.RATE_LIMIT_DB_PATH
 
 
-def _connect_db() -> sqlite3.Connection:
+@contextmanager
+def _connect_db():
     path = _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=10)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS rate_limit_events (
-            client_key TEXT NOT NULL,
-            ts REAL NOT NULL
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS rate_limit_events (
+                client_key TEXT NOT NULL,
+                ts REAL NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_rate_limit_key_ts
-        ON rate_limit_events (client_key, ts)
-        """
-    )
-    return conn
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_rate_limit_key_ts
+            ON rate_limit_events (client_key, ts)
+            """
+        )
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def reset_rate_limiter(db_path: Path | None = None) -> None:

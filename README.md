@@ -12,11 +12,13 @@ A locally running, retrieval-augmented customer-support chatbot built with **Fas
 - **Document ingestion & stale-chunk pruning:** reads approved `.txt` files, splits them into overlapping paragraph-aligned chunks, stores embeddings in persistent ChromaDB, and removes obsolete chunk IDs on re-ingestion.
 - **Local embeddings & cached collection:** uses ChromaDB's built-in `DefaultEmbeddingFunction` (ONNX) with a thread-safe cached collection handle.
 - **Semantic retrieval & query expansion:** ranks knowledge chunks by cosine distance, expands delivery wording queries, deduplicates retaining best distance, and enforces a similarity threshold (`0.65`).
-- **Deterministic policy handlers:** bypasses the LLM for verified returns-policy answers (including dynamic day-window checks only when a day count is asked) and explicitly documented missing-policy gaps (shipping charges, delivery timelines, support phone/live chat, return pickup procedure, refund inspection duration, and payment gaps).
+- **Deterministic policy handlers:** bypasses the LLM for verified returns-policy answers (including dynamic day-window checks only when a day count is asked), verified order-tracking answers (`deterministic_tracking`, avoiding `3B` verifier negation false rejections), and explicitly documented missing-policy gaps (shipping charges, delivery timelines, support phone/live chat, return pickup procedure, refund inspection duration, and payment gaps).
+- **Email OTP authentication & sessions:** optional passwordless 6-digit email OTP auth (`AUTH_REQUIRED=false` locally, `true` in `docker-compose.yml`) with HMAC-hashed single-use codes, expiry, 5-attempt lockout, resend cooldown, anti-enumeration, SMTP over TLS, signed `HttpOnly; SameSite=Lax` cookies, and server-side logout revocation.
+- **API security hardening:** CSRF origin checks (`403`), sliding-window rate limiting (`memory` or shared WAL `sqlite`, returning `429` + `Retry-After`), raw body-size limit (`413`), Ollama timeout (`60s`), strict CSP and HTTP security headers, and non-leaking `502` error responses.
 - **Local LLM + deterministic post-LLM safety check + independent verifier:** generates responses with Ollama (`llama3.2:3b`), checks output against deterministic leak/claim rules, then verifies support with a second LLM call (`temperature=0`, strict JSON boolean). Fails closed on errors or invalid JSON.
-- **Browser chat UI (`/app`):** dependency-free HTML/CSS/JS interface with safe `textContent` rendering, live `/health` indicator, `Enter`-to-send (`Shift+Enter` newline), character counter, Clear/New chat button, request timeout handling, and per-reply guardrail metadata badges (mode, verified sources, latency).
+- **Browser chat UI (`/app`):** dependency-free HTML/CSS/JS interface with safe `textContent` rendering, optional email OTP sign-in view, live `/health` indicator, `Enter`-to-send (`Shift+Enter` newline), character counter, Clear/New chat button, request timeout handling, and per-reply guardrail metadata badges (mode, verified sources, latency).
 - **API validation:** FastAPI/Pydantic validates customer messages (1–2,000 characters), rejecting empty, whitespace-only, missing, oversized, and non-whitespace control-character inputs.
-- **Automated tests & CI:** 87 pytest tests covering API routes, email OTP authentication, CSRF protection, security headers, rate limiting, input validation, retrieval, trusted ingestion/chunk integrity, deterministic policies (returns, order tracking, unavailable gaps), output safety checks, and fail-closed verification, plus a GitHub Actions CI workflow.
+- **Automated tests & CI:** 90 pytest tests covering API routes, email OTP authentication, CSRF protection, security headers, rate limiting, input validation, retrieval, trusted ingestion/chunk integrity, deterministic policies (returns, order tracking, unavailable gaps), output safety checks, and fail-closed verification, plus a GitHub Actions CI workflow.
 
 ## Architecture
 
@@ -25,6 +27,12 @@ Customer (Browser /app or API client)
    |
    v
 FastAPI POST /chat
+   |
+   v
+Security middleware (CSRF origin check, body size <= 16 KB, rate limit)
+   |
+   v
+Optional Email OTP session check (required when AUTH_REQUIRED=true)
    |
    v
 Input validation (length 1-2000, non-blank, no disallowed control chars)
@@ -39,8 +47,9 @@ Query expansion + ChromaDB semantic retrieval (distance <= 0.65)
    v
 Deterministic policy checks (structured chunk source matching)
    |
-   +---- Verified returns policy -----------------------------------> Deterministic answer
-   +---- Explicitly documented missing policy (same-chunk check) ---> Deterministic gap notice
+   +---- Verified returns policy -----------------------------------> deterministic_returns
+   +---- Verified order tracking policy ----------------------------> deterministic_tracking
+   +---- Explicitly documented missing policy (same-chunk check) ---> deterministic_unavailable
    |
    v
 Ollama (llama3.2:3b) answer generation (untrusted-data framing)
@@ -70,11 +79,13 @@ Response (+ model, response_mode, sources, latency_ms)
 │   │   ├── config.py                      # Shared paths, model name, thresholds
 │   │   ├── main.py                        # FastAPI app, routes, input validation
 │   │   └── services/
-│   │       ├── chunking.py                # Shared SHA-256 and chunking algorithm
-│   │       ├── ingestion.py               # Trusted-doc verification, upsert, pruning
-│   │       ├── ollama_service.py          # Orchestration, policy rules, safety + verifier
-│   │       ├── retrieval.py               # Query expansion, cached Chroma, chunk verification
-│   │       └── trusted_sources.py         # Approved SHA-256 registry
+│   │       ├── auth.py                  # Email OTP auth, signed sessions, revocation
+│   │       ├── chunking.py              # Shared SHA-256 and chunking algorithm
+│   │       ├── ingestion.py             # Trusted-doc verification, upsert, pruning
+│   │       ├── ollama_service.py        # Orchestration, policy rules, safety + verifier
+│   │       ├── rate_limiter.py          # Sliding-window memory/SQLite rate limiter
+│   │       ├── retrieval.py             # Query expansion, cached Chroma, chunk verification
+│   │       └── trusted_sources.py       # Approved SHA-256 registry
 │   ├── scripts/
 │   │   ├── diagnose_guardrails.py         # Step-by-step RAG/safety/verifier diagnostics
 │   │   ├── evaluate_retrieval.py          # Retrieval accuracy & MAX_DISTANCE benchmark
@@ -83,6 +94,7 @@ Response (+ model, response_mode, sources, latency_ms)
 │   │   ├── test_adversarial_inputs.py     # Live API adversarial tests with pass/fail report
 │   │   └── test_real_guardrails.py        # Live API 5-case evaluation script
 │   └── tests/
+│       ├── test_auth.py
 │       ├── test_chat_api.py
 │       ├── test_guardrails.py
 │       ├── test_input_validation.py
@@ -92,12 +104,17 @@ Response (+ model, response_mode, sources, latency_ms)
 ├── data/
 │   └── raw/                               # 7 TechStore sample policy .txt files
 ├── docs/
+│   ├── HOSTING.md
 │   └── SECURITY_EVALUATION.md
 ├── frontend/
 │   ├── index.html
 │   ├── script.js
 │   └── style.css
+├── .dockerignore
+├── .env.example
 ├── .gitignore
+├── Dockerfile
+├── docker-compose.yml
 ├── LICENSE
 ├── README.md
 └── requirements.txt
@@ -210,7 +227,7 @@ Response:
 }
 ```
 
-`response_mode` is one of `deterministic_returns`, `deterministic_unavailable`, `verified_llm`, or `fallback`.
+`response_mode` is one of `deterministic_returns`, `deterministic_tracking`, `deterministic_unavailable`, `verified_llm`, or `fallback`.
 
 ## Run tests
 
@@ -220,7 +237,7 @@ From `backend/`:
 python -m pytest tests -v
 ```
 
-The automated test suite contains **87 tests** covering API routes (including `/app` and `/static/*`), email OTP authentication (single-use, lockout, cooldown, anti-enumeration, cookie revocation), CSRF origin checks, security headers, memory & SQLite rate limiting, body-size limits, input validation, retrieval ranking/expansion/deduplication, trusted-source ingestion and chunk integrity, deterministic policy rules (including order tracking), post-LLM safety checks, and fail-closed verification.
+The automated test suite contains **90 tests** covering API routes (including `/app` and `/static/*`), email OTP authentication (single-use, expiry, lockout, cooldown, anti-enumeration, non-ASCII/tampered cookie rejection, logout revocation), CSRF origin checks, security headers, memory & SQLite rate limiting, body-size limits, input validation, retrieval ranking/expansion/deduplication, trusted-source ingestion and chunk integrity, deterministic policy rules (returns, order tracking, unavailable gaps), post-LLM safety checks, and fail-closed verification.
 
 ## Live evaluation & retrieval benchmark scripts
 
@@ -257,7 +274,9 @@ Generated JSON reports (`real_guardrail_test_results.json`, `adversarial_test_re
 ## Current limitations
 
 - The TechStore documents are fictional sample policies, not a real company's policies.
-- No authentication, authorization, rate limiting, or live order-database integration.
+- No live order-database integration or role-based authorization.
+- Email OTP authentication defaults to disabled (`AUTH_REQUIRED=false`) for local development and tests; it is enabled (`AUTH_REQUIRED=true`) in `docker-compose.yml` and requires SMTP settings to send real codes.
+- Built-in rate limiting covers a single process (`memory`) or single host (`sqlite` WAL); multi-host deployments require Redis or edge/proxy rate limiting.
 - `MAX_DISTANCE = 0.65` is experimental and specific to the current sample knowledge base.
 - LLM verification and pattern-based post-LLM checks provide defense in depth, not formal proof against all prompt injections.
 - Do not place real customer data, credentials, API keys, or confidential documents in the sample knowledge base.

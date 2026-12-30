@@ -1,4 +1,5 @@
 import base64
+from contextlib import contextmanager
 from email.message import EmailMessage
 import hashlib
 import hmac
@@ -67,32 +68,40 @@ def _db_path() -> Path:
     return _active_db_path if _active_db_path is not None else config.AUTH_DB_PATH
 
 
-def _connect_db() -> sqlite3.Connection:
+@contextmanager
+def _connect_db():
     path = _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=10)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS otp_challenges (
-            email TEXT PRIMARY KEY,
-            code_hash TEXT NOT NULL,
-            expires_at REAL NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            last_sent_at REAL NOT NULL
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS otp_challenges (
+                email TEXT PRIMARY KEY,
+                code_hash TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_sent_at REAL NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS revoked_sessions (
-            jti TEXT PRIMARY KEY,
-            expires_at REAL NOT NULL
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS revoked_sessions (
+                jti TEXT PRIMARY KEY,
+                expires_at REAL NOT NULL
+            )
+            """
         )
-        """
-    )
-    return conn
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def _prune_expired(conn: sqlite3.Connection, now: float) -> None:
@@ -180,15 +189,21 @@ def verify_session_token(token: str) -> dict | None:
         return None
 
     encoded_payload, encoded_sig = token.split(".", 1)
+    try:
+        payload_bytes = encoded_payload.encode("ascii")
+        sig_bytes = encoded_sig.encode("ascii")
+    except UnicodeEncodeError:
+        return None
+
     expected_sig = _b64url_encode(
         hmac.new(
             _get_signing_secret(),
-            encoded_payload.encode("ascii"),
+            payload_bytes,
             hashlib.sha256,
         ).digest()
-    )
+    ).encode("ascii")
 
-    if not hmac.compare_digest(encoded_sig, expected_sig):
+    if not hmac.compare_digest(sig_bytes, expected_sig):
         return None
 
     try:

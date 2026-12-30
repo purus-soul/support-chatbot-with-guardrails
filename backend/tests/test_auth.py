@@ -158,6 +158,59 @@ def test_tampered_session_cookie_is_rejected(auth_client):
     assert resp.status_code == 401
 
 
+def test_non_ascii_session_cookie_returns_unauthenticated(auth_client):
+    client, _ = auth_client
+    assert auth.verify_session_token("h\xe9llo.w\xf6rld") is None
+
+    # Send raw latin-1 bytes to reach FastAPI cookie parsing directly.
+    raw_cookie = f"{config.AUTH_COOKIE_NAME}=h\xe9llo.w\xf6rld".encode("latin-1")
+    status = client.get("/auth/status", headers={b"cookie": raw_cookie})
+    assert status.status_code == 200
+    assert status.json()["authenticated"] is False
+
+
+def test_expired_otp_is_rejected_and_deleted(auth_client):
+    client, sent = auth_client
+    client.post("/auth/request-otp", json={"email": "user@example.com"})
+    _, code = sent[0]
+
+    with auth._connect_db() as conn:
+        conn.execute(
+            "UPDATE otp_challenges SET expires_at = 0 WHERE email = ?",
+            ("user@example.com",),
+        )
+
+    resp = client.post(
+        "/auth/verify-otp",
+        json={"email": "user@example.com", "code": code},
+    )
+    assert resp.status_code == 401
+
+    with auth._connect_db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM otp_challenges WHERE email = ?",
+            ("user@example.com",),
+        ).fetchone()
+    assert row is None
+
+
+def test_empty_x_forwarded_for_falls_back_to_client_host(monkeypatch):
+    monkeypatch.setattr(config, "TRUST_PROXY_HEADERS", True)
+    monkeypatch.setattr(config, "RATE_LIMIT_REQUESTS", 1)
+    monkeypatch.setattr(config, "RATE_LIMIT_WINDOW_SECONDS", 60)
+    monkeypatch.setattr(main, "generate_response", lambda message: "OK")
+
+    client = TestClient(main.app)
+    first = client.post(
+        "/chat",
+        json={"message": "One"},
+        headers={"X-Forwarded-For": " , 203.0.113.5"},
+    )
+    second = client.post("/chat", json={"message": "Two"})
+    assert first.status_code == 200
+    assert second.status_code == 429
+
+
 def test_cross_origin_post_is_rejected(auth_client):
     client, _ = auth_client
     resp = client.post(
