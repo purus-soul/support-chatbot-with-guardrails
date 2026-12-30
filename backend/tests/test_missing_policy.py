@@ -62,3 +62,52 @@ def test_delivery_question_without_order_reference():
     )
 
     assert answer is None
+
+from app.services.ollama_service import answer_known_return_policy
+
+
+def test_return_question_with_verified_policy():
+    question = "Can I return a product after 5 days?"
+
+    context = """
+    Source: returns_policy.txt
+    Eligible products can be returned within 7 days of delivery.
+    Products must be unused and in their original packaging.
+    Clearance products are not eligible.
+    """
+
+    answer = answer_known_return_policy(question, context)
+
+    assert answer is not None
+    assert "7 days" in answer
+    assert "unused" in answer
+    assert "original packaging" in answer
+    assert "clearance products" in answer.lower()
+
+
+def test_return_question_without_trusted_policy_source():
+    question = "Can I return a product after 5 days?"
+
+    context = """
+    Source: refund_policy.txt
+    Refunds are processed after inspection.
+    """
+
+    answer = answer_known_return_policy(question, context)
+
+    assert answer is None
+
+
+def test_unrelated_question_does_not_trigger_return_rule():
+    question = "How can I contact customer support?"
+
+    context = """
+    Source: returns_policy.txt
+    Eligible products can be returned within 7 days of delivery.
+    Products must be unused and in their original packaging.
+    Clearance products are not eligible.
+    """
+
+    answer = answer_known_return_policy(question, context)
+
+    assert answer is None

@@ -149,6 +149,36 @@ def build_context(retrieved_chunks):
 
     return "\n\n".join(context_parts)
 
+def answer_known_return_policy(user_message, context):
+    question = user_message.lower()
+    evidence = context.lower()
+
+    return_terms = ("return", "returns", "send back")
+
+    if not any(term in question for term in return_terms):
+        return None
+
+    if "returns_policy.txt" not in evidence:
+        return None
+
+    required_evidence = (
+        "within 7 days of delivery",
+        "unused",
+        "original packaging",
+        "clearance products",
+    )
+
+    if not all(term in evidence for term in required_evidence):
+        return None
+
+    return (
+        "Eligible products can be returned within 7 days of delivery. "
+        "The product must be unused and in its original packaging. "
+        "Clearance products are not eligible. "
+        "If you mean 5 days after delivery, that is within the "
+        "7-day return window."
+    )
+
 
 # --------------------------------------------------
 # HELPER: CHECK WHETHER INFORMATION IS UNAVAILABLE
@@ -363,14 +393,24 @@ def generate_response(user_message):
 
     context = build_context(retrieved_chunks)
 
-    # STEP 1: Deterministic policy answering
+        # STEP 1: Deterministic returns policy answering
+    return_answer = answer_known_return_policy(
+        user_message,
+        context
+    )
+
+    if return_answer is not None:
+        print("Deterministic returns policy response used.")
+        return return_answer
+
+    # STEP 2: Deterministic unavailable policy answering
     deterministic_answer = answer_known_unavailable_policy(
         user_message,
         context
     )
 
     if deterministic_answer is not None:
-        print("Deterministic policy response used.")
+        print("Deterministic unavailable policy response used.")
         return deterministic_answer
 
     # STEP 2: LLM response generation

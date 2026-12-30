@@ -1,0 +1,54 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Support Chatbot</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <main class="chat-container">
+        <header class="chat-header">
+            <div class="brand">
+                <div class="brand-icon">S</div>
+                <div>
+                    <h1>Support Assistant</h1>
+                    <p><span class="status-dot"></span> AI support · Local model</p>
+                </div>
+            </div>
+            <span class="security-label">Guardrails enabled</span>
+        </header>
+
+        <section class="chat-body" id="chatBody">
+            <div class="welcome">
+                <div class="welcome-icon">✦</div>
+                <h2>How can we help you?</h2>
+                <p>Ask a question about orders, shipping, payments, or returns.</p>
+                <div class="suggestions">
+                    <button class="suggestion">How can I track my order?</button>
+                    <button class="suggestion">What is your return policy?</button>
+                    <button class="suggestion">Which payment methods are accepted?</button>
+                </div>
+            </div>
+        </section>
+
+        <form id="chatForm" class="chat-form">
+            <textarea
+                id="messageInput"
+                placeholder="Type your question..."
+                maxlength="2000"
+                rows="1"
+                required
+            ></textarea>
+            <button type="submit" id="sendButton">Send ↑</button>
+        </form>
+
+        <footer>
+            AI-generated responses may be limited to the verified support knowledge base.
+        </footer>
+    </main>
+
+    <script src="/static/script.js"></script>
+</body>
+</html>
