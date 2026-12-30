@@ -276,3 +276,7 @@ This project provides hands-on practice with Python backend development, REST AP
 ## License
 
 No license has been added yet. Until a license is selected, normal copyright restrictions apply to reuse of this repository.
+
+## Security Evaluation
+
+See [Security Evaluation](docs/SECURITY_EVALUATION.md) for the implemented security controls, test results, indirect prompt-injection experiment, and known limitations.
