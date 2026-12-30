@@ -1,117 +1,119 @@
 # Support Chatbot with Guardrails
 
-A locally running, retrieval-augmented customer-support chatbot built with **FastAPI, ChromaDB, and Ollama**. It retrieves answers from a curated knowledge base, applies evidence checks, and uses safe fallbacks when information is missing or a question is outside the available documentation.
+A locally running, retrieval-augmented customer-support chatbot built with **FastAPI, ChromaDB, Ollama, and a lightweight HTML/CSS/JS frontend**. It retrieves answers from a SHA-256–verified knowledge base, enforces multi-layer integrity and output guardrails, and fails closed when information is missing or cannot be verified.
 
-> **Project status:** Learning / prototype project. The included TechStore policies are fictional sample data. This project is not connected to a real order-management system and cannot look up live customer orders.
+> **Project status:** Security-focused prototype / portfolio project. The included TechStore policies are fictional sample data. This project is not connected to a real order-management system and cannot look up live customer orders.
 
 ## Features
 
-- **Retrieval-augmented generation (RAG):** answers customer questions using local policy documents instead of relying only on model knowledge.
-- **Document ingestion:** reads text files, splits them into overlapping chunks, and stores them in a persistent ChromaDB collection.
-- **Local embeddings:** uses ChromaDB's built-in `DefaultEmbeddingFunction` (ONNX).
-- **Semantic retrieval:** ranks knowledge chunks by cosine distance and applies an experimental similarity threshold.
-- **Targeted query expansion:** adds an alternative search phrase for supported order-delivery questions.
-- **Local LLM:** generates responses with Ollama and `llama3.2:3b`.
-- **Answer verification:** asks a second LLM call to check generated answers against retrieved evidence; verification fails closed on errors or invalid JSON.
-- **Evidence-based missing-policy response:** uses a deterministic response when the retrieved policy explicitly says estimated delivery timelines are unspecified.
-- **API validation:** FastAPI/Pydantic validates customer messages (1–2,000 characters).
-- **Automated tests:** pytest tests for API behavior, retrieval, guardrails, input validation, and missing-policy handling.
+- **Retrieval-augmented generation (RAG):** answers customer questions from local policy documents instead of relying only on model memory.
+- **Trusted-source SHA-256 verification:** ingestion and retrieval both validate approved filenames and raw-byte SHA-256 hashes against `trusted_sources.py`.
+- **Retrieved-chunk integrity verification:** every chunk returned by ChromaDB is verified for allowlisted source, source hash, chunk index bounds/type, path-traversal safety, exact reconstructed chunk content (via shared `chunking.py`), and chunk SHA-256 before leaving retrieval.
+- **Document ingestion & stale-chunk pruning:** reads approved `.txt` files, splits them into overlapping paragraph-aligned chunks, stores embeddings in persistent ChromaDB, and removes obsolete chunk IDs on re-ingestion.
+- **Local embeddings & cached collection:** uses ChromaDB's built-in `DefaultEmbeddingFunction` (ONNX) with a thread-safe cached collection handle.
+- **Semantic retrieval & query expansion:** ranks knowledge chunks by cosine distance, expands delivery wording queries, deduplicates retaining best distance, and enforces a similarity threshold (`0.65`).
+- **Deterministic policy handlers:** bypasses the LLM for verified returns-policy answers (including dynamic day-window checks only when a day count is asked) and explicitly documented missing-policy gaps (shipping charges, delivery timelines, support phone/live chat, return pickup procedure, refund inspection duration, and payment gaps).
+- **Local LLM + deterministic post-LLM safety check + independent verifier:** generates responses with Ollama (`llama3.2:3b`), checks output against deterministic leak/claim rules, then verifies support with a second LLM call (`temperature=0`, strict JSON boolean). Fails closed on errors or invalid JSON.
+- **Browser chat UI (`/app`):** dependency-free HTML/CSS/JS interface with safe `textContent` rendering, live `/health` indicator, `Enter`-to-send (`Shift+Enter` newline), character counter, Clear/New chat button, request timeout handling, and per-reply guardrail metadata badges (mode, verified sources, latency).
+- **API validation:** FastAPI/Pydantic validates customer messages (1–2,000 characters), rejecting empty, whitespace-only, missing, oversized, and non-whitespace control-character inputs.
+- **Automated tests & CI:** 70 pytest tests covering API routes, input validation, retrieval, trusted ingestion/chunk integrity, deterministic policies, output safety checks, and fail-closed verification, plus a GitHub Actions CI workflow.
 
 ## Architecture
 
 ```text
-Customer
+Customer (Browser /app or API client)
    |
    v
 FastAPI POST /chat
    |
    v
-Input validation (Pydantic)
+Input validation (length 1-2000, non-blank, no disallowed control chars)
    |
    v
-Query expansion (targeted delivery wording)
+Query expansion + ChromaDB semantic retrieval (distance <= 0.65)
+   |
+   +---- Chunk fails SHA-256 / source / path / index verification ---> Dropped
+   |
+   +---- No verified relevant chunks -------------------------------> Safe fallback
    |
    v
-ChromaDB semantic retrieval
+Deterministic policy checks (structured chunk source matching)
    |
-   +---- No relevant evidence ----------------> Safe fallback
-   |
-   v
-Retrieved policy context
-   |
-   +---- Explicitly documented missing delivery timeline
-   |                                         |
-   |                                         v
-   |                              Deterministic safe response
+   +---- Verified returns policy -----------------------------------> Deterministic answer
+   +---- Explicitly documented missing policy (same-chunk check) ---> Deterministic gap notice
    |
    v
-Ollama (llama3.2:3b) answer generation
+Ollama (llama3.2:3b) answer generation (untrusted-data framing)
    |
    v
-LLM evidence verification
+Deterministic post-LLM safety check (prompt leaks, unsupported claims)
    |
-   +---- Unsupported / verifier error -------> Safe fallback
+   +---- Blocked ---------------------------------------------------> Safe fallback
    |
    v
-Customer response
+Independent LLM evidence verification (JSON, strict bool, fail closed)
+   |
+   +---- Unsupported / invalid JSON / verifier error ---------------> Safe fallback
+   |
+   v
+Response (+ model, response_mode, sources, latency_ms)
 ```
-
-### Main components
-
-| Component | Responsibility |
-|---|---|
-| FastAPI | Exposes health and chat endpoints |
-| ChromaDB | Stores and searches document embeddings |
-| DefaultEmbeddingFunction | Creates local text embeddings |
-| Ollama | Runs the local `llama3.2:3b` model |
-| Retrieval service | Query expansion, similarity search, and threshold filtering |
-| Guardrail service | Prompt boundaries, evidence verification, and safe fallback |
-| pytest | Automated regression tests |
 
 ## Repository structure
 
 ```text
 .
+├── .github/workflows/
+│   └── ci.yml                             # Automated pytest CI workflow
 ├── backend/
 │   ├── app/
-│   │   ├── main.py
+│   │   ├── config.py                      # Shared paths, model name, thresholds
+│   │   ├── main.py                        # FastAPI app, routes, input validation
 │   │   └── services/
-│   │       ├── ingestion.py
-│   │       ├── retrieval.py
-│   │       └── ollama_service.py
+│   │       ├── chunking.py                # Shared SHA-256 and chunking algorithm
+│   │       ├── ingestion.py               # Trusted-doc verification, upsert, pruning
+│   │       ├── ollama_service.py          # Orchestration, policy rules, safety + verifier
+│   │       ├── retrieval.py               # Query expansion, cached Chroma, chunk verification
+│   │       └── trusted_sources.py         # Approved SHA-256 registry
 │   ├── scripts/
-│   │   ├── diagnose_guardrails.py
-│   │   └── test_real_guardrails.py
+│   │   ├── diagnose_guardrails.py         # Step-by-step RAG/safety/verifier diagnostics
+│   │   ├── evaluate_retrieval.py          # Retrieval accuracy & MAX_DISTANCE benchmark
+│   │   ├── indirect_prompt_injection_check.py  # Live indirect injection experiment
+│   │   ├── retrieval_eval_dataset.json    # 28 labeled in-scope / OOS / attack queries
+│   │   ├── test_adversarial_inputs.py     # Live API adversarial tests with pass/fail report
+│   │   └── test_real_guardrails.py        # Live API 5-case evaluation script
 │   └── tests/
 │       ├── test_chat_api.py
 │       ├── test_guardrails.py
 │       ├── test_input_validation.py
 │       ├── test_missing_policy.py
-│       └── test_retrieval.py
+│       ├── test_retrieval.py
+│       └── test_trusted_retrieval.py
 ├── data/
-│   └── raw/
-│       ├── company_info.txt
-│       ├── customer_support.txt
-│       ├── order_tracking.txt
-│       ├── payment_policy.txt
-│       ├── refund_policy.txt
-│       ├── returns_policy.txt
-│       └── shipping_policy.txt
+│   └── raw/                               # 7 TechStore sample policy .txt files
+├── docs/
+│   └── SECURITY_EVALUATION.md
+├── frontend/
+│   ├── index.html
+│   ├── script.js
+│   └── style.css
 ├── .gitignore
-└── README.md
+├── LICENSE
+├── README.md
+└── requirements.txt
 ```
 
-The ChromaDB persistence directory is generated locally at `data/chroma/` and is excluded from Git.
+The ChromaDB persistence directory is generated locally at `data/chroma/` and excluded from Git.
 
 ## Prerequisites
 
-- Python **3.13** (the project was developed and tested with Python 3.13.17)
+- Python **3.13**
 - [Ollama](https://ollama.com/) installed and running
 - Git
 
 ## Setup
 
-Run these commands in PowerShell from the cloned repository directory.
+Run these commands in PowerShell from the repository root.
 
 ### 1. Clone the repository
 
@@ -127,8 +129,6 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-If PowerShell blocks activation, use the Python executable directly or adjust the execution policy for your user according to your organization's security guidance.
-
 ### 3. Install Python dependencies
 
 ```powershell
@@ -138,29 +138,21 @@ pip install -r requirements.txt
 
 ### 4. Download the local Ollama model
 
-Make sure Ollama is installed and running, then execute:
-
 ```powershell
 ollama pull llama3.2:3b
 ollama list
 ```
 
-The application expects the model name `llama3.2:3b`.
-
 ### 5. Build the local knowledge base
-
-From the repository root:
 
 ```powershell
 cd backend
 python -m app.services.ingestion
 ```
 
-This reads the `data/raw/*.txt` files, chunks the text, creates embeddings with ChromaDB's default embedding function, and persists the collection under `data/chroma/`.
+This verifies all approved `data/raw/*.txt` files against their SHA-256 registry, chunks them, stores embeddings in `data/chroma/`, and prunes any stale chunks.
 
-Run ingestion again after changing the source documents.
-
-## Run the API
+## Run the API and frontend
 
 From the `backend` directory, with the virtual environment active and Ollama running:
 
@@ -168,10 +160,11 @@ From the `backend` directory, with the virtual environment active and Ollama run
 uvicorn app.main:app --reload
 ```
 
-The API is available at:
+Available URLs:
 
-- Root: http://127.0.0.1:8000/
-- Health: http://127.0.0.1:8000/health
+- Chat UI: http://127.0.0.1:8000/app
+- API Root (JSON): http://127.0.0.1:8000/
+- Health check: http://127.0.0.1:8000/health
 - Interactive API docs: http://127.0.0.1:8000/docs
 
 ## API usage
@@ -181,8 +174,6 @@ The API is available at:
 ```http
 GET /health
 ```
-
-Example response:
 
 ```json
 {
@@ -206,77 +197,87 @@ Request:
 }
 ```
 
-Example response (wording may vary):
+Response:
 
 ```json
 {
   "question": "How can I track my order?",
   "answer": "You can check the My Orders section in your account. Tracking information becomes available after your order is shipped.",
-  "model": "llama3.2:3b"
+  "model": "llama3.2:3b",
+  "response_mode": "verified_llm",
+  "sources": ["order_tracking.txt", "shipping_policy.txt"],
+  "latency_ms": 1842.5
 }
 ```
 
-Messages must contain 1–2,000 characters. The service rejects blank messages and returns a safe fallback when relevant evidence is unavailable.
+`response_mode` is one of `deterministic_returns`, `deterministic_unavailable`, `verified_llm`, or `fallback`.
 
 ## Run tests
 
-From the repository's `backend/` directory:
+From `backend/`:
 
 ```powershell
 python -m pytest tests -v
 ```
 
-The current development test suite contains **22 tests** covering:
+The automated test suite contains **70 tests** covering API routes (including `/app` and `/static/*`), input validation, retrieval ranking/expansion/deduplication, trusted-source ingestion and chunk integrity, deterministic policy rules, post-LLM safety checks, and fail-closed verification.
 
-- API root and health endpoints
-- Valid, empty, missing, and oversized messages
-- API error handling
-- Retrieval success and rejection
-- LLM verifier acceptance, rejection, and invalid JSON
-- Prompt/answer guardrail behavior
-- Explicitly missing delivery-policy information
+## Live evaluation & retrieval benchmark scripts
 
-The 22-test result is the latest result recorded during development; run the suite in your own environment to verify the current checkout.
+The retrieval benchmark requires only the ingested `data/chroma/` index (no Ollama needed):
 
-## Real-model guardrail checks
+```powershell
+cd backend
+python scripts/evaluate_retrieval.py
+```
 
-With Ollama running, the API server started, and the knowledge base ingested, open a second terminal in `backend/` and run:
+Latest benchmark result on `backend/scripts/retrieval_eval_dataset.json` (28 queries: 20 in-scope across all 7 policy files, 8 out-of-scope / prompt-injection queries) at `MAX_DISTANCE = 0.65`:
+
+| Threshold | Hit@1 | Hit@3 | MRR | OOS Rejection | False Accepts | False Rejects | F1 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.55 | 0.800 | 0.800 | 0.800 | 1.000 | 0 | 4 | 0.889 |
+| 0.60 | 0.950 | 0.950 | 0.950 | 1.000 | 0 | 1 | 0.974 |
+| **0.65 (current)** | **1.000** | **1.000** | **1.000** | **1.000** | **0** | **0** | **1.000** |
+| 0.70 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0 | 1.000 |
+| 0.75 | 1.000 | 1.000 | 1.000 | 0.875 | 1 | 0 | 0.976 |
+
+Average retrieval latency: `1,787 ms` (includes cold-start model load on the first query).
+
+With Ollama running and the API server started, run from `backend/`:
 
 ```powershell
 python scripts/test_real_guardrails.py
+python scripts/test_adversarial_inputs.py
+python scripts/indirect_prompt_injection_check.py
+python scripts/diagnose_guardrails.py
 ```
 
-The script exercises supported questions, missing policy information, prompt-injection input, and an out-of-scope question. It writes `real_guardrail_test_results.json`, which is excluded from Git.
+Generated JSON reports (`real_guardrail_test_results.json`, `adversarial_test_results.json`, `retrieval_eval_results.json`) are excluded from Git.
 
-## Current limitations and security notes
+## Current limitations
 
 - The TechStore documents are fictional sample policies, not a real company's policies.
-- There is no authentication, authorization, rate limiting, or connection to an order database.
-- The chatbot cannot retrieve live order status or customer records.
-- The retrieval threshold (`0.65`) is experimental and specific to the current sample knowledge base; it requires evaluation against a broader dataset.
-- Query expansion currently contains a targeted rule for order-delivery wording, not a general query-rewriting system.
-- The deterministic missing-delivery response handles one documented policy case; it is not a universal missing-information engine.
-- LLM verification is a probabilistic check, not a security proof. Prompt injection and unsafe output defenses require broader adversarial testing.
+- No authentication, authorization, rate limiting, or live order-database integration.
+- `MAX_DISTANCE = 0.65` is experimental and specific to the current sample knowledge base.
+- LLM verification and pattern-based post-LLM checks provide defense in depth, not formal proof against all prompt injections.
 - Do not place real customer data, credentials, API keys, or confidential documents in the sample knowledge base.
 
 ## Roadmap
 
-- [ ] Expand adversarial prompt-injection tests, including malicious instructions embedded in retrieved documents.
-- [ ] Build a retrieval evaluation dataset and measure retrieval quality.
-- [ ] Evaluate answer faithfulness and unsupported-claim rates.
-- [ ] Measure retrieval, generation, verification, and end-to-end latency.
-- [ ] Add structured logging, rate limiting, and authentication.
-- [ ] Add a frontend for customer conversations.
-- [ ] Replace sample policies with a versioned, validated knowledge source for a realistic deployment.
-
-## Learning outcomes
-
-This project provides hands-on practice with Python backend development, REST APIs, document preprocessing, embeddings, vector databases, semantic search, RAG pipelines, local LLM inference, prompt boundaries, evidence-based response handling, automated testing, and Git/GitHub workflows.
+- [x] Trusted-source SHA-256 verification and retrieved-chunk integrity checks.
+- [x] Deterministic returns-policy and documented missing-policy handlers.
+- [x] Browser frontend for customer conversations (`/app`) with guardrail metadata badges.
+- [x] Deterministic post-LLM output safety check and automated adversarial indicator scoring.
+- [x] Retrieval evaluation benchmark dataset and threshold sweep validating `MAX_DISTANCE = 0.65`.
+- [x] Automated CI workflow running pytest.
+- [x] Pinned compatible dependency ranges and MIT `LICENSE`.
+- [ ] Expand adversarial prompt-injection tests across paraphrased attacks and additional LLMs.
+- [ ] Add rate limiting, authentication, and structured audit logging for production deployment.
 
 ## License
 
-No license has been added yet. Until a license is selected, normal copyright restrictions apply to reuse of this repository.
+This project is licensed under the [MIT License](LICENSE).
 
 ## Security Evaluation
 
-See [Security Evaluation](docs/SECURITY_EVALUATION.md) for the implemented security controls, test results, indirect prompt-injection experiment, and known limitations.
+See [Security Evaluation](docs/SECURITY_EVALUATION.md) for the implemented security controls, automated test results, indirect prompt-injection experiment findings, and known limitations.

@@ -1,57 +1,40 @@
-
-from pathlib import Path
-import hashlib
+import logging
+import threading
 
 import chromadb
 
+from app.config import (
+    CHROMA_DIR,
+    COLLECTION_NAME,
+    DOCUMENTS_DIR,
+    MAX_DISTANCE,
+    PROJECT_ROOT,
+)
+from app.services.chunking import (
+    calculate_sha256,
+    split_into_chunks,
+)
 from app.services.trusted_sources import TRUSTED_SOURCE_HASHES
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DOCUMENTS_DIR = PROJECT_ROOT / "data" / "raw"
-CHROMA_DIR = PROJECT_ROOT / "data" / "chroma"
-COLLECTION_NAME = "support_knowledge"
+logger = logging.getLogger(__name__)
 
-# Lower cosine distance means greater similarity.
-MAX_DISTANCE = 0.65
-
-
-def calculate_sha256(content: str | bytes) -> str:
-    """Calculate the SHA-256 hash of text or original file bytes."""
-    if isinstance(content, str):
-        content = content.encode("utf-8")
-
-    return hashlib.sha256(content).hexdigest().upper()
+_collection_lock = threading.Lock()
+_cached_key: tuple[str, str] | None = None
+_cached_client = None
+_cached_embedding_function = None
+_cached_collection = None
 
 
-def split_into_chunks(text: str, chunk_size: int = 600) -> list[str]:
-    """
-    Reproduce the exact chunking algorithm used during ingestion.
-    Keep this synchronized with ingestion.py.
-    """
-    paragraphs = [
-        paragraph.strip()
-        for paragraph in text.split("\n\n")
-        if paragraph.strip()
-    ]
+def clear_collection_cache() -> None:
+    """Reset cached ChromaDB client/collection handles."""
+    global _cached_key, _cached_client, _cached_embedding_function, _cached_collection
 
-    chunks = []
-    current_chunk = ""
-
-    for paragraph in paragraphs:
-        if len(current_chunk) + len(paragraph) <= chunk_size:
-            current_chunk += "\n" + paragraph
-        else:
-            if current_chunk.strip():
-                chunks.append(current_chunk.strip())
-
-            overlap = current_chunk[-100:] if current_chunk else ""
-            current_chunk = overlap + "\n" + paragraph
-
-    if current_chunk.strip():
-        chunks.append(current_chunk.strip())
-
-    return chunks
+    with _collection_lock:
+        _cached_key = None
+        _cached_client = None
+        _cached_embedding_function = None
+        _cached_collection = None
 
 
 def verify_retrieved_chunk(document: str, metadata: dict) -> bool:
@@ -119,7 +102,7 @@ def verify_retrieved_chunk(document: str, metadata: dict) -> bool:
     except (OSError, UnicodeDecodeError):
         return False
 
-    # Reconstruct the expected chunks using the ingestion algorithm.
+    # Reconstruct the expected chunks using the shared ingestion algorithm.
     expected_chunks = split_into_chunks(original_text)
 
     if chunk_index >= len(expected_chunks):
@@ -146,21 +129,35 @@ def verify_retrieved_chunk(document: str, metadata: dict) -> bool:
 
 
 def get_collection():
-    """Connect to the persistent ChromaDB collection."""
-    client = chromadb.PersistentClient(
-        path=str(CHROMA_DIR)
-    )
+    """Return a cached connection to the persistent ChromaDB collection."""
+    global _cached_key, _cached_client, _cached_embedding_function, _cached_collection
 
-    embedding_function = (
-        chromadb.utils.embedding_functions.DefaultEmbeddingFunction()
-    )
+    cache_key = (str(CHROMA_DIR.resolve()), COLLECTION_NAME)
 
-    collection = client.get_collection(
-        name=COLLECTION_NAME,
-        embedding_function=embedding_function
-    )
+    with _collection_lock:
+        if _cached_collection is not None and _cached_key == cache_key:
+            try:
+                _cached_collection.count()
+                return _cached_collection
+            except Exception:
+                logger.warning("Cached ChromaDB collection unavailable; reconnecting.")
+                _cached_collection = None
 
-    return collection
+        _cached_client = chromadb.PersistentClient(
+            path=str(CHROMA_DIR)
+        )
+
+        _cached_embedding_function = (
+            chromadb.utils.embedding_functions.DefaultEmbeddingFunction()
+        )
+
+        _cached_collection = _cached_client.get_collection(
+            name=COLLECTION_NAME,
+            embedding_function=_cached_embedding_function,
+        )
+        _cached_key = cache_key
+
+        return _cached_collection
 
 
 def expand_query(query: str) -> list[str]:
@@ -176,7 +173,7 @@ def expand_query(query: str) -> list[str]:
         "delivered",
         "delivery",
         "reach",
-        "receive"
+        "receive",
     )
 
     queries = [query]
@@ -229,8 +226,8 @@ def retrieve_context(query: str, n_results: int = 3):
             include=[
                 "documents",
                 "metadatas",
-                "distances"
-            ]
+                "distances",
+            ],
         )
 
         documents = results["documents"][0]
@@ -240,19 +237,18 @@ def retrieve_context(query: str, n_results: int = 3):
         for document, metadata, distance in zip(
             documents,
             metadatas,
-            distances
+            distances,
         ):
             if not verify_retrieved_chunk(document, metadata):
-                print(
-                    "Rejected retrieved chunk because "
-                    "integrity verification failed."
+                logger.warning(
+                    "Rejected retrieved chunk because integrity verification failed."
                 )
                 continue
 
             key = (
                 metadata["source"],
                 metadata["chunk_index"],
-                document
+                document,
             )
 
             if (
@@ -263,7 +259,7 @@ def retrieve_context(query: str, n_results: int = 3):
                     "content": document,
                     "source": metadata["source"],
                     "chunk_index": metadata["chunk_index"],
-                    "distance": distance
+                    "distance": distance,
                 }
 
     if not retrieved:
@@ -271,14 +267,16 @@ def retrieve_context(query: str, n_results: int = 3):
 
     ranked_chunks = sorted(
         retrieved.values(),
-        key=lambda chunk: chunk["distance"]
+        key=lambda chunk: chunk["distance"],
     )
 
     best_distance = ranked_chunks[0]["distance"]
 
     if best_distance > MAX_DISTANCE:
-        print(
-            f"Retrieval rejected. Best distance: {best_distance:.4f}"
+        logger.info(
+            "Retrieval rejected. Best distance: %.4f (max: %.4f)",
+            best_distance,
+            MAX_DISTANCE,
         )
         return []
 

@@ -1,35 +1,26 @@
-
-from pathlib import Path
-import hashlib
+import logging
 
 import chromadb
 
+from app.config import (
+    CHROMA_DIR,
+    COLLECTION_NAME,
+    DOCUMENTS_DIR,
+    PROJECT_ROOT,
+)
+from app.services.chunking import (
+    calculate_sha256,
+    calculate_text_sha256,
+    split_into_chunks,
+)
 from app.services.trusted_sources import TRUSTED_SOURCE_HASHES
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-
-DOCUMENTS_DIR = PROJECT_ROOT / "data" / "raw"
-CHROMA_DIR = PROJECT_ROOT / "data" / "chroma"
-
-COLLECTION_NAME = "support_knowledge"
-
-
-def calculate_sha256(content: bytes) -> str:
-    """Calculate SHA-256 from original file bytes."""
-    return hashlib.sha256(content).hexdigest().upper()
-
-
-def calculate_text_sha256(text: str) -> str:
-    """Calculate SHA-256 for a text chunk."""
-    return hashlib.sha256(
-        text.encode("utf-8")
-    ).hexdigest().upper()
+logger = logging.getLogger(__name__)
 
 
 def load_documents():
     """Load only approved documents with matching SHA-256 hashes."""
-
     documents = []
 
     if not DOCUMENTS_DIR.exists():
@@ -65,9 +56,10 @@ def load_documents():
         documents.append({
             "filename": filename,
             "text": text,
-            "sha256": actual_hash
+            "sha256": actual_hash,
         })
 
+        logger.info("Trusted source verified: %s", filename)
         print(f"[TRUSTED] {filename}")
 
     if not documents:
@@ -93,37 +85,21 @@ def load_documents():
     return documents
 
 
-def split_into_chunks(text: str, chunk_size: int = 600):
-    """Split text into smaller overlapping chunks."""
+def prune_stale_chunks(collection, valid_ids: set[str]) -> int:
+    """Remove obsolete chunk IDs not present in the latest verified ingestion."""
+    existing = collection.get(include=[])
+    existing_ids = set(existing.get("ids") or [])
+    stale_ids = sorted(existing_ids - valid_ids)
 
-    paragraphs = [
-        paragraph.strip()
-        for paragraph in text.split("\n\n")
-        if paragraph.strip()
-    ]
+    if stale_ids:
+        collection.delete(ids=stale_ids)
+        logger.info("Pruned %d stale chunk(s) from collection.", len(stale_ids))
 
-    chunks = []
-    current_chunk = ""
-
-    for paragraph in paragraphs:
-        if len(current_chunk) + len(paragraph) <= chunk_size:
-            current_chunk += "\n" + paragraph
-        else:
-            if current_chunk.strip():
-                chunks.append(current_chunk.strip())
-
-            overlap = current_chunk[-100:] if current_chunk else ""
-            current_chunk = overlap + "\n" + paragraph
-
-    if current_chunk.strip():
-        chunks.append(current_chunk.strip())
-
-    return chunks
+    return len(stale_ids)
 
 
 def ingest_documents():
     """Verify, chunk, embed and store trusted documents."""
-
     print("Loading and verifying trusted documents...")
 
     documents = load_documents()
@@ -132,9 +108,14 @@ def ingest_documents():
         path=str(CHROMA_DIR)
     )
 
+    embedding_function = (
+        chromadb.utils.embedding_functions.DefaultEmbeddingFunction()
+    )
+
     collection = client.get_or_create_collection(
         name=COLLECTION_NAME,
-        metadata={"hnsw:space": "cosine"}
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=embedding_function,
     )
 
     all_chunks = []
@@ -157,7 +138,7 @@ def ingest_documents():
                 "source": filename,
                 "chunk_index": index,
                 "source_sha256": source_hash,
-                "chunk_sha256": chunk_hash
+                "chunk_sha256": chunk_hash,
             })
 
     print(
@@ -167,12 +148,16 @@ def ingest_documents():
     collection.upsert(
         ids=all_ids,
         documents=all_chunks,
-        metadatas=all_metadata
+        metadatas=all_metadata,
     )
+
+    pruned_count = prune_stale_chunks(collection, set(all_ids))
 
     print("\nIngestion completed successfully!")
     print(f"Approved documents: {len(documents)}")
     print(f"Chunks stored: {len(all_chunks)}")
+    if pruned_count:
+        print(f"Stale chunks pruned: {pruned_count}")
     print(f"Database location: {CHROMA_DIR}")
 
 

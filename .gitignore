@@ -18,6 +18,8 @@ data/chroma/
 
 # Test output
 real_guardrail_test_results.json
+adversarial_test_results.json
+retrieval_eval_results.json
 
 # IDE
 .vscode/

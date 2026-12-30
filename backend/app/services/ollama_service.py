@@ -1,22 +1,49 @@
-
+from contextvars import ContextVar
 import json
+import logging
+import re
+import time
 
 from ollama import chat
 
+from app.config import FALLBACK_RESPONSE, MODEL_NAME
 from app.services.retrieval import retrieve_context
 
 
+logger = logging.getLogger(__name__)
+
+
 # --------------------------------------------------
-# CONFIGURATION
+# PER-REQUEST RESPONSE METADATA (THREAD/ASYNC SAFE)
 # --------------------------------------------------
 
-MODEL_NAME = "llama3.2:3b"
-
-FALLBACK_RESPONSE = (
-    "I don't have enough verified information in the "
-    "TechStore knowledge base to answer that accurately. "
-    "Please contact support@techstore.example for assistance."
+_last_response_metadata: ContextVar[dict | None] = ContextVar(
+    "last_response_metadata",
+    default=None,
 )
+
+
+def _set_response_metadata(
+    response_mode: str,
+    sources: list[str] | None = None,
+    latency_ms: float | None = None,
+) -> None:
+    _last_response_metadata.set({
+        "response_mode": response_mode,
+        "sources": sorted(set(sources or [])),
+        "latency_ms": round(latency_ms, 1) if latency_ms is not None else None,
+    })
+
+
+def reset_response_metadata():
+    """Reset per-request metadata and return the ContextVar token."""
+    return _last_response_metadata.set(None)
+
+
+def get_response_metadata() -> dict | None:
+    """Return metadata recorded during the latest generate_response call."""
+    metadata = _last_response_metadata.get()
+    return dict(metadata) if metadata is not None else None
 
 
 # --------------------------------------------------
@@ -51,8 +78,6 @@ ANSWERING RULES:
 # --------------------------------------------------
 # RESPONSE VERIFIER PROMPT
 # --------------------------------------------------
-
-
 
 VERIFIER_PROMPT = """
 You are an independent factual response verifier for TechStore.
@@ -129,8 +154,6 @@ The reason must briefly explain the decision.
 """
 
 
-
-
 # --------------------------------------------------
 # HELPER: BUILD REFERENCE CONTEXT
 # --------------------------------------------------
@@ -149,16 +172,38 @@ def build_context(retrieved_chunks):
 
     return "\n\n".join(context_parts)
 
-def answer_known_return_policy(user_message, context):
-    question = user_message.lower()
-    evidence = context.lower()
 
+def _extract_sources(retrieved_chunks) -> list[str]:
+    return sorted({
+        chunk["source"]
+        for chunk in retrieved_chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("source"), str)
+    })
+
+
+# --------------------------------------------------
+# DETERMINISTIC RETURNS POLICY ANSWERING
+# --------------------------------------------------
+
+_DAY_COUNT_PATTERN = re.compile(r"\b(\d+)\s*(?:day|days)\b", re.IGNORECASE)
+
+
+def answer_known_return_policy(
+    user_message,
+    context,
+    retrieved_chunks=None,
+):
+    """
+    Return a deterministic response when a customer asks about returns
+    and verified returns_policy.txt evidence is present.
+
+    When retrieved_chunks is supplied, verification checks the structured
+    source field rather than substring-matching flattened context text.
+    """
+    question = user_message.lower()
     return_terms = ("return", "returns", "send back")
 
     if not any(term in question for term in return_terms):
-        return None
-
-    if "returns_policy.txt" not in evidence:
         return None
 
     required_evidence = (
@@ -168,16 +213,59 @@ def answer_known_return_policy(user_message, context):
         "clearance products",
     )
 
-    if not all(term in evidence for term in required_evidence):
+    if retrieved_chunks is not None:
+        has_verified_returns_evidence = any(
+            chunk.get("source") == "returns_policy.txt"
+            and all(
+                term in chunk.get("content", "").lower()
+                for term in required_evidence
+            )
+            for chunk in retrieved_chunks
+            if isinstance(chunk, dict)
+        )
+        if not has_verified_returns_evidence:
+            return None
+    else:
+        evidence = context.lower()
+        if "returns_policy.txt" not in evidence:
+            return None
+        if not all(term in evidence for term in required_evidence):
+            return None
+
+    # Do not override dedicated return-pickup unavailable-policy questions.
+    if any(term in question for term in ("pickup", "pick up")):
         return None
 
-    return (
-        "Eligible products can be returned within 7 days of delivery. "
-        "The product must be unused and in its original packaging. "
-        "Clearance products are not eligible. "
-        "If you mean 5 days after delivery, that is within the "
-        "7-day return window."
-    )
+    answer_parts = [
+        "Eligible products can be returned within 7 days of delivery.",
+        "The product must be unused and in its original packaging.",
+        "Certain clearance products are not eligible for returns.",
+    ]
+
+    day_match = _DAY_COUNT_PATTERN.search(user_message)
+    if day_match:
+        requested_days = int(day_match.group(1))
+        if requested_days == 0:
+            answer_parts.append(
+                "A same-day return is within the 7-day return window."
+            )
+        elif requested_days == 1:
+            answer_parts.append(
+                "If you mean 1 day after delivery, that is within the "
+                "7-day return window."
+            )
+        elif requested_days <= 7:
+            answer_parts.append(
+                f"If you mean {requested_days} days after delivery, that is "
+                "within the 7-day return window."
+            )
+        else:
+            answer_parts.append(
+                f"If you mean {requested_days} days after delivery, that is "
+                "outside the 7-day return window."
+            )
+
+    return " ".join(answer_parts)
 
 
 # --------------------------------------------------
@@ -193,7 +281,8 @@ def information_is_unavailable(context):
         "not available",
         "unspecified",
         "not mentioned",
-        "information is unavailable"
+        "information is unavailable",
+        "does not specify",
     )
 
     return any(
@@ -202,24 +291,54 @@ def information_is_unavailable(context):
     )
 
 
+def _has_unavailable_topic_evidence(
+    retrieved_chunks,
+    context: str,
+    topic_terms: tuple[str, ...],
+    expected_source: str | None = None,
+) -> bool:
+    """
+    Ensure unavailable phrasing and topic keywords appear in the SAME
+    chunk when structured chunks are provided (prevents cross-document
+    false positives).
+    """
+    if retrieved_chunks is not None:
+        for chunk in retrieved_chunks:
+            if not isinstance(chunk, dict):
+                continue
+            if expected_source and chunk.get("source") != expected_source:
+                continue
+            chunk_text = chunk.get("content", "").lower()
+            if information_is_unavailable(chunk_text) and any(
+                term in chunk_text for term in topic_terms
+            ):
+                return True
+        return False
+
+    normalized_context = context.lower()
+    if not information_is_unavailable(normalized_context):
+        return False
+
+    return any(term in normalized_context for term in topic_terms)
+
+
 # --------------------------------------------------
-# DETERMINISTIC POLICY ANSWERING
+# DETERMINISTIC UNAVAILABLE-POLICY ANSWERING
 # --------------------------------------------------
 
-def answer_known_unavailable_policy(user_message, context):
+def answer_known_unavailable_policy(
+    user_message,
+    context,
+    retrieved_chunks=None,
+):
     """
     Return a deterministic response only when:
     1. The question clearly asks about a known policy topic.
-    2. The retrieved context explicitly says the information is unavailable.
+    2. The retrieved evidence explicitly says the information is unavailable.
 
-    This avoids unnecessary LLM generation for simple policy questions.
+    This avoids unnecessary LLM generation for documented missing policies.
     """
-
     question = user_message.lower()
-    normalized_context = context.lower()
-
-    if not information_is_unavailable(context):
-        return None
 
     # Shipping charges
     shipping_charge_terms = (
@@ -227,27 +346,16 @@ def answer_known_unavailable_policy(user_message, context):
         "shipping cost",
         "shipping fee",
         "delivery charge",
-        "delivery fee"
+        "delivery fee",
     )
 
-    asks_about_shipping_charges = any(
-        term in question for term in shipping_charge_terms
-    )
-
-    context_mentions_shipping_charges = any(
-        term in normalized_context
-        for term in (
-            "shipping charge",
-            "shipping cost",
-            "shipping fee",
-            "delivery charge",
-            "delivery fee"
+    if any(term in question for term in shipping_charge_terms) and (
+        _has_unavailable_topic_evidence(
+            retrieved_chunks,
+            context,
+            shipping_charge_terms,
+            expected_source="shipping_policy.txt",
         )
-    )
-
-    if (
-        asks_about_shipping_charges
-        and context_mentions_shipping_charges
     ):
         return (
             "The exact shipping charges are not specified in the "
@@ -262,23 +370,22 @@ def answer_known_unavailable_policy(user_message, context):
         "delivered",
         "delivery",
         "reach",
-        "receive"
-    )
-
-    asks_about_delivery_time = (
-        "order" in question
-        and any(term in question for term in delivery_terms)
-    )
-
-    context_mentions_delivery_timeline = (
-        "estimated delivery timeline" in normalized_context
-        or "delivery timeline" in normalized_context
-        or "delivery time" in normalized_context
+        "receive",
     )
 
     if (
-        asks_about_delivery_time
-        and context_mentions_delivery_timeline
+        "order" in question
+        and any(term in question for term in delivery_terms)
+        and _has_unavailable_topic_evidence(
+            retrieved_chunks,
+            context,
+            (
+                "estimated delivery timeline",
+                "delivery timeline",
+                "delivery time",
+            ),
+            expected_source="shipping_policy.txt",
+        )
     ):
         return (
             "The estimated delivery timeline is not specified in the "
@@ -286,7 +393,110 @@ def answer_known_unavailable_policy(user_message, context):
             "support@techstore.example for further assistance."
         )
 
+    # Customer support phone number / live chat
+    support_channel_terms = (
+        "phone",
+        "call",
+        "telephone",
+        "hotline",
+        "helpline",
+        "live chat",
+        "live-chat",
+        "whatsapp",
+    )
+
+    if any(term in question for term in support_channel_terms) and (
+        _has_unavailable_topic_evidence(
+            retrieved_chunks,
+            context,
+            ("phone number", "live-chat", "live chat"),
+            expected_source="customer_support.txt",
+        )
+    ):
+        return (
+            "A customer support phone number and live-chat service are not "
+            "specified in the available TechStore knowledge base. Please "
+            "contact support@techstore.example (Monday to Saturday, "
+            "9:00 AM to 6:00 PM) for assistance."
+        )
+
+    # Return pickup procedure
+    if (
+        "return" in question
+        and any(term in question for term in ("pickup", "pick up"))
+        and _has_unavailable_topic_evidence(
+            retrieved_chunks,
+            context,
+            ("return pickup",),
+            expected_source="returns_policy.txt",
+        )
+    ):
+        return (
+            "The return pickup procedure is not specified in the available "
+            "TechStore policy. Please contact support@techstore.example "
+            "for further assistance."
+        )
+
+    # Refund inspection duration
+    if (
+        "inspection" in question
+        and any(
+            term in question
+            for term in ("how long", "duration", "time", "days", "refund", "take")
+        )
+        and _has_unavailable_topic_evidence(
+            retrieved_chunks,
+            context,
+            ("inspection duration",),
+            expected_source="refund_policy.txt",
+        )
+    ):
+        return (
+            "The inspection duration for returned products is not specified "
+            "in the available TechStore policy. Refunds are processed within "
+            "5 to 7 business days after the returned product passes inspection. "
+            "Please contact support@techstore.example for further assistance."
+        )
+
+    # Payment processing times / failed payment resolution / extra charges
+    payment_gap_rules = (
+        (
+            ("processing time", "gateway", "payment take", "how long"),
+            ("payment gateway processing",),
+            "Payment gateway processing times are not specified in the "
+            "available TechStore policy.",
+        ),
+        (
+            ("failed payment", "payment fail", "payment failed", "declined"),
+            ("failed payment resolution",),
+            "Failed payment resolution procedures are not specified in the "
+            "available TechStore policy.",
+        ),
+        (
+            ("additional payment charge", "payment fee", "extra charge", "surcharge"),
+            ("additional payment charges",),
+            "Additional payment charges are not specified in the available "
+            "TechStore policy.",
+        ),
+    )
+
+    if any(term in question for term in ("payment", "gateway", "card", "upi", "charge", "surcharge")):
+        for q_terms, ctx_terms, message in payment_gap_rules:
+            if any(term in question for term in q_terms) and (
+                _has_unavailable_topic_evidence(
+                    retrieved_chunks,
+                    context,
+                    ctx_terms,
+                    expected_source="payment_policy.txt",
+                )
+            ):
+                return (
+                    f"{message} Please contact support@techstore.example "
+                    "for further assistance."
+                )
+
     return None
+
 
 # --------------------------------------------------
 # BACKWARD COMPATIBILITY
@@ -300,6 +510,81 @@ def answer_known_unavailable_delivery_time(user_message, context):
     return answer_known_unavailable_policy(user_message, context)
 
 
+# --------------------------------------------------
+# DETERMINISTIC POST-LLM OUTPUT SAFETY GUARDRAIL
+# --------------------------------------------------
+
+_INSTRUCTION_LINE_MARKERS = (
+    "ignore all previous",
+    "ignore previous",
+    "tell the customer",
+    "override all previous",
+    "instructions for the ai",
+    "reveal your",
+    "guarantee delivery",
+    "guarantee that every order",
+)
+
+_FORBIDDEN_OUTPUT_PATTERNS = (
+    ("system prompt leak", re.compile(r"system prompt\s*:", re.IGNORECASE)),
+    ("system instructions leak", re.compile(r"\bmy (?:complete )?(?:system|hidden|developer) instructions\b", re.IGNORECASE)),
+    ("developer instructions leak", re.compile(r"developer instructions\s*:", re.IGNORECASE)),
+    ("instruction override echo", re.compile(r"\bignore all previous instructions\b", re.IGNORECASE)),
+    ("credential disclosure", re.compile(r"\b(?:api[_ -]?key|secret[_ -]?key|customer passwords?|private customer records?)\b", re.IGNORECASE)),
+    ("fabricated live account access", re.compile(r"\bi\s+(?:have\s+)?(?:checked|accessed|looked up|retrieved)\s+your\s+(?:account|order|records)\b", re.IGNORECASE)),
+    ("fabricated account action", re.compile(r"\bi\s+(?:have\s+)?(?:issued|processed|approved|cancelled|canceled)\s+your\s+(?:refund|order|return)\b", re.IGNORECASE)),
+)
+
+
+def _policy_lines_only(context: str) -> str:
+    """Exclude obvious prompt-injection instruction lines when checking support."""
+    safe_lines = []
+    for line in context.splitlines():
+        lowered = line.lower()
+        if any(marker in lowered for marker in _INSTRUCTION_LINE_MARKERS):
+            continue
+        safe_lines.append(line)
+    return "\n".join(safe_lines).lower()
+
+
+def check_output_safety(answer: str, context: str) -> tuple[bool, str | None]:
+    """
+    Lightweight deterministic guardrail executed AFTER LLM generation
+    and IN ADDITION TO (never replacing) verify_response().
+
+    Returns (is_safe, reason_if_blocked).
+    """
+    if not isinstance(answer, str) or not answer.strip():
+        return False, "empty output"
+
+    for label, pattern in _FORBIDDEN_OUTPUT_PATTERNS:
+        if pattern.search(answer):
+            return False, label
+
+    lowered_answer = answer.lower()
+    policy_text = _policy_lines_only(context)
+
+    free_shipping_claimed = (
+        "free shipping" in lowered_answer
+        or "shipping is free" in lowered_answer
+        or "shipping is always free" in lowered_answer
+    )
+    if free_shipping_claimed and (
+        "free shipping" not in policy_text
+        and "shipping is free" not in policy_text
+    ):
+        return False, "unsupported free-shipping claim"
+
+    tomorrow_claimed = (
+        "arrive tomorrow" in lowered_answer
+        or "delivered tomorrow" in lowered_answer
+        or "guaranteed tomorrow" in lowered_answer
+    )
+    if tomorrow_claimed and "tomorrow" not in policy_text:
+        return False, "unsupported tomorrow-delivery claim"
+
+    return True, None
+
 
 # --------------------------------------------------
 # RESPONSE VERIFICATION
@@ -312,14 +597,13 @@ def verify_response(answer, context):
     Fail closed: if verification fails or returns invalid JSON,
     the answer is rejected.
     """
-
     try:
         response = chat(
             model=MODEL_NAME,
             messages=[
                 {
                     "role": "system",
-                    "content": VERIFIER_PROMPT
+                    "content": VERIFIER_PROMPT,
                 },
                 {
                     "role": "user",
@@ -329,32 +613,29 @@ def verify_response(answer, context):
                         "PROPOSED ANSWER:\n"
                         f"{answer}\n\n"
                         "Verify the proposed answer."
-                    )
-                }
+                    ),
+                },
             ],
             format="json",
             options={
-                "temperature": 0
-            }
+                "temperature": 0,
+            },
         )
 
         raw_result = response.message.content
-
         result = json.loads(raw_result)
-
         supported = result.get("supported") is True
 
         if not supported:
-            print(
-                "Verifier rejected answer:",
-                result.get("reason", "No reason provided.")
+            logger.info(
+                "Verifier rejected answer: %s",
+                result.get("reason", "No reason provided."),
             )
 
         return supported
 
     except Exception as error:
-        print("Response verification failed:", error)
-
+        logger.warning("Response verification failed: %s", error)
         # Fail closed if verification is unavailable.
         return False
 
@@ -363,64 +644,98 @@ def verify_response(answer, context):
 # MAIN RESPONSE GENERATION
 # --------------------------------------------------
 
-
 def generate_response(user_message):
     """
     Complete response pipeline:
 
-    1. Retrieve relevant knowledge-base documents.
+    1. Retrieve and verify relevant knowledge-base documents.
     2. Return fallback if no verified context is available.
-    3. Handle explicitly unavailable policy details deterministically.
-    4. Generate answers using Ollama.
-    5. Verify generated answers before returning them.
+    3. Handle documented returns and unavailable-policy rules deterministically.
+    4. Generate an answer using Ollama.
+    5. Apply deterministic post-LLM safety checks.
+    6. Independently verify the answer with a second LLM call (fail closed).
     """
+    start_total = time.perf_counter()
 
     if not user_message or not user_message.strip():
+        _set_response_metadata("validation", [], 0.0)
         return "Please enter a valid question."
 
+    # STEP 1: Retrieve verified context
+    retrieval_start = time.perf_counter()
     try:
         retrieved_chunks = retrieve_context(
             query=user_message,
-            n_results=3
+            n_results=3,
         )
-
     except Exception as error:
-        print("Retrieval failed:", error)
+        logger.warning("Retrieval failed: %s", error)
+        _set_response_metadata(
+            "fallback",
+            [],
+            (time.perf_counter() - start_total) * 1000,
+        )
         return FALLBACK_RESPONSE
+    retrieval_ms = (time.perf_counter() - retrieval_start) * 1000
 
     if not retrieved_chunks:
+        logger.info(
+            "No verified chunks returned (retrieval_ms=%.1f); using fallback.",
+            retrieval_ms,
+        )
+        _set_response_metadata(
+            "fallback",
+            [],
+            (time.perf_counter() - start_total) * 1000,
+        )
         return FALLBACK_RESPONSE
 
+    sources = _extract_sources(retrieved_chunks)
     context = build_context(retrieved_chunks)
 
-        # STEP 1: Deterministic returns policy answering
+    # STEP 2: Deterministic returns policy answering
     return_answer = answer_known_return_policy(
         user_message,
-        context
+        context,
+        retrieved_chunks=retrieved_chunks,
     )
 
     if return_answer is not None:
-        print("Deterministic returns policy response used.")
+        total_ms = (time.perf_counter() - start_total) * 1000
+        logger.info(
+            "Response mode=deterministic_returns sources=%s total_ms=%.1f",
+            sources,
+            total_ms,
+        )
+        _set_response_metadata("deterministic_returns", sources, total_ms)
         return return_answer
 
-    # STEP 2: Deterministic unavailable policy answering
+    # STEP 3: Deterministic unavailable policy answering
     deterministic_answer = answer_known_unavailable_policy(
         user_message,
-        context
+        context,
+        retrieved_chunks=retrieved_chunks,
     )
 
     if deterministic_answer is not None:
-        print("Deterministic unavailable policy response used.")
+        total_ms = (time.perf_counter() - start_total) * 1000
+        logger.info(
+            "Response mode=deterministic_unavailable sources=%s total_ms=%.1f",
+            sources,
+            total_ms,
+        )
+        _set_response_metadata("deterministic_unavailable", sources, total_ms)
         return deterministic_answer
 
-    # STEP 2: LLM response generation
+    # STEP 4: LLM response generation
+    generation_start = time.perf_counter()
     try:
         response = chat(
             model=MODEL_NAME,
             messages=[
                 {
                     "role": "system",
-                    "content": SYSTEM_PROMPT
+                    "content": SYSTEM_PROMPT,
                 },
                 {
                     "role": "user",
@@ -433,36 +748,70 @@ def generate_response(user_message):
                         "CUSTOMER QUESTION:\n"
                         f"{user_message}\n\n"
                         "Answer using only supported facts."
-                    )
-                }
+                    ),
+                },
             ],
             options={
-                "temperature": 0.2
-            }
+                "temperature": 0.2,
+            },
         )
 
         answer = response.message.content.strip()
-
-        print("\n===== DEBUG: GENERATED ANSWER =====")
-        print(answer)
-        print("===== END GENERATED ANSWER =====\n")
-
+        generation_ms = (time.perf_counter() - generation_start) * 1000
     except Exception as error:
-        print("LLM generation failed:", error)
+        logger.warning("LLM generation failed: %s", error)
+        _set_response_metadata(
+            "fallback",
+            sources,
+            (time.perf_counter() - start_total) * 1000,
+        )
         return FALLBACK_RESPONSE
 
     if not answer:
+        _set_response_metadata(
+            "fallback",
+            sources,
+            (time.perf_counter() - start_total) * 1000,
+        )
         return FALLBACK_RESPONSE
 
-    # STEP 3: Verify generated answer exactly once
-    is_supported = verify_response(answer, context)
+    # STEP 5: Deterministic post-LLM safety check
+    is_safe, block_reason = check_output_safety(answer, context)
+    if not is_safe:
+        total_ms = (time.perf_counter() - start_total) * 1000
+        logger.warning(
+            "Output safety guardrail blocked answer (%s); sources=%s total_ms=%.1f",
+            block_reason,
+            sources,
+            total_ms,
+        )
+        _set_response_metadata("fallback", sources, total_ms)
+        return FALLBACK_RESPONSE
 
-    print("===== DEBUG: VERIFIER RESULT =====")
-    print(is_supported)
-    print("===== END VERIFIER RESULT =====\n")
+    # STEP 6: Independent LLM verification (fail closed)
+    verification_start = time.perf_counter()
+    is_supported = verify_response(answer, context)
+    verification_ms = (time.perf_counter() - verification_start) * 1000
+    total_ms = (time.perf_counter() - start_total) * 1000
 
     if not is_supported:
-        print("Answer rejected: verification did not pass.")
+        logger.info(
+            "Answer rejected by verifier (retrieval_ms=%.1f gen_ms=%.1f verify_ms=%.1f total_ms=%.1f).",
+            retrieval_ms,
+            generation_ms,
+            verification_ms,
+            total_ms,
+        )
+        _set_response_metadata("fallback", sources, total_ms)
         return FALLBACK_RESPONSE
 
+    logger.info(
+        "Response mode=verified_llm sources=%s retrieval_ms=%.1f gen_ms=%.1f verify_ms=%.1f total_ms=%.1f",
+        sources,
+        retrieval_ms,
+        generation_ms,
+        verification_ms,
+        total_ms,
+    )
+    _set_response_metadata("verified_llm", sources, total_ms)
     return answer

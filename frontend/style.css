@@ -1,4 +1,3 @@
-
 * {
     box-sizing: border-box;
 }
@@ -16,8 +15,8 @@ body {
 
 .chat-container {
     width: 100%;
-    max-width: 760px;
-    height: min(780px, 90vh);
+    max-width: 780px;
+    height: min(800px, 90vh);
     min-height: 500px;
     background: white;
     border-radius: 18px;
@@ -28,7 +27,7 @@ body {
 }
 
 .chat-header {
-    padding: 20px 24px;
+    padding: 18px 24px;
     border-bottom: 1px solid #e8edf4;
     display: flex;
     justify-content: space-between;
@@ -51,6 +50,7 @@ body {
     background: #e8edff;
     color: #425be8;
     font-weight: bold;
+    flex-shrink: 0;
 }
 
 h1, h2, p {
@@ -65,6 +65,9 @@ h1 {
     margin-top: 5px;
     font-size: 12px;
     color: #778197;
+    display: flex;
+    align-items: center;
+    gap: 6px;
 }
 
 .status-dot {
@@ -75,24 +78,53 @@ h1 {
     background: #20b77a;
 }
 
+.status-dot.offline {
+    background: #d97706;
+}
+
+.header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
 .security-label {
     font-size: 11px;
     color: #286b55;
     background: #e7f8f0;
-    padding: 8px 10px;
+    padding: 7px 10px;
     border-radius: 20px;
+    white-space: nowrap;
+}
+
+.clear-button {
+    font-size: 11px;
+    font-weight: bold;
+    color: #45516a;
+    background: #f5f7fb;
+    border: 1px solid #dce2ec;
+    border-radius: 20px;
+    padding: 7px 11px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.clear-button:hover {
+    border-color: #6578ed;
+    color: #2f43c4;
+    background: #f7f8ff;
 }
 
 .chat-body {
     flex: 1;
     overflow-y: auto;
-    padding: 28px 24px;
+    padding: 24px;
 }
 
 .welcome {
     text-align: center;
-    margin: 50px auto 30px;
-    max-width: 440px;
+    margin: 40px auto 24px;
+    max-width: 460px;
 }
 
 .welcome-icon {
@@ -114,7 +146,7 @@ h1 {
 .suggestions {
     display: grid;
     gap: 9px;
-    margin-top: 25px;
+    margin-top: 24px;
 }
 
 .suggestion {
@@ -125,6 +157,7 @@ h1 {
     text-align: left;
     cursor: pointer;
     color: #45516a;
+    font-size: 13px;
 }
 
 .suggestion:hover {
@@ -132,10 +165,24 @@ h1 {
     background: #f7f8ff;
 }
 
+.message-group {
+    display: flex;
+    flex-direction: column;
+    margin: 12px 0;
+}
+
+.message-group.user {
+    align-items: flex-end;
+}
+
+.message-group.bot,
+.message-group.error {
+    align-items: flex-start;
+}
+
 .message {
     max-width: 82%;
     padding: 13px 16px;
-    margin: 12px 0;
     border-radius: 14px;
     line-height: 1.55;
     font-size: 14px;
@@ -144,14 +191,12 @@ h1 {
 }
 
 .message.user {
-    margin-left: auto;
     background: #465fe8;
     color: white;
     border-bottom-right-radius: 4px;
 }
 
 .message.bot {
-    margin-right: auto;
     background: #f0f3f8;
     color: #253047;
     border-bottom-left-radius: 4px;
@@ -162,32 +207,87 @@ h1 {
     background: #fff0f0;
 }
 
+.message-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 5px;
+    max-width: 82%;
+}
+
+.meta-chip {
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 12px;
+    background: #eef2f8;
+    color: #5b667c;
+}
+
+.meta-chip.mode-deterministic {
+    background: #e7f8f0;
+    color: #21664d;
+}
+
+.meta-chip.mode-verified {
+    background: #e8edff;
+    color: #364fc7;
+}
+
+.meta-chip.mode-fallback {
+    background: #fff4e5;
+    color: #9a5b13;
+}
+
 .chat-form {
     display: flex;
+    align-items: flex-end;
     gap: 10px;
-    padding: 16px 20px;
+    padding: 14px 20px;
     border-top: 1px solid #e8edf4;
 }
 
-textarea {
+.input-wrapper {
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+textarea {
+    width: 100%;
     resize: none;
     border: 1px solid #dce2ec;
     border-radius: 12px;
-    padding: 13px;
+    padding: 12px 13px;
     font: inherit;
+    font-size: 14px;
     outline: none;
-    max-height: 100px;
+    max-height: 120px;
+    line-height: 1.4;
 }
 
 textarea:focus {
     border-color: #6478ed;
 }
 
+.char-count {
+    font-size: 10px;
+    color: #8b94a7;
+    text-align: right;
+    padding-right: 4px;
+}
+
+.char-count.near-limit {
+    color: #b45309;
+    font-weight: bold;
+}
+
 #sendButton {
     border: 0;
     border-radius: 11px;
     padding: 0 20px;
+    height: 44px;
+    margin-bottom: 16px;
     background: #465fe8;
     color: white;
     cursor: pointer;
@@ -206,7 +306,7 @@ footer {
     font-size: 11px;
 }
 
-@media (max-width: 520px) {
+@media (max-width: 560px) {
     body {
         padding: 0;
     }
@@ -218,18 +318,20 @@ footer {
     }
 
     .chat-header {
-        padding: 16px;
+        padding: 14px 16px;
+        flex-wrap: wrap;
     }
 
     .chat-body {
-        padding: 20px 15px;
+        padding: 18px 14px;
     }
 
     .chat-form {
         padding: 12px;
     }
 
-    .message {
+    .message,
+    .message-meta {
         max-width: 92%;
     }
 
