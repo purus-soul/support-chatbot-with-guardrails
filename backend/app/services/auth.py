@@ -12,9 +12,9 @@ import threading
 import time
 from contextlib import contextmanager
 from email.message import EmailMessage
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-from pathlib import Path
 
 from app import config
 from app.services import database
