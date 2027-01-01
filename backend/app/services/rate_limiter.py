@@ -25,7 +25,7 @@ def _connect_db():
     connection_backend = "sqlite" if backend == "memory" else backend
     conn = database.connect(connection_backend, config.DATABASE_URL, _db_path())
     try:
-        if backend == "sqlite":
+        if connection_backend == "sqlite":
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS rate_limit_events (
@@ -173,7 +173,7 @@ def check_rate_limit(
 ) -> tuple[bool, int]:
     """
     Check sliding-window rate limit for client_key.
-    Supports 'memory' (default) and 'sqlite' (shared across workers on one host).
+    Supports memory, local SQLite, and shared PostgreSQL backends.
     """
     limit = config.RATE_LIMIT_REQUESTS if max_requests is None else max_requests
     window = (
