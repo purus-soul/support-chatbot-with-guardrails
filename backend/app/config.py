@@ -47,6 +47,24 @@ MODEL_NAME = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 OLLAMA_TIMEOUT_SECONDS = _env_float("OLLAMA_TIMEOUT_SECONDS", "60")
 
+# LLM provider. Ollama remains the local default; Cloudflare is for cloud hosting.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
+if LLM_PROVIDER not in {"ollama", "cloudflare"}:
+    raise ValueError("LLM_PROVIDER must be either ollama or cloudflare.")
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "")
+CLOUDFLARE_MODEL_NAME = os.getenv(
+    "CLOUDFLARE_MODEL_NAME", "@cf/meta/llama-3.1-8b-instruct"
+)
+CLOUDFLARE_MAX_TOKENS = _env_int("CLOUDFLARE_MAX_TOKENS", "512")
+if LLM_PROVIDER == "cloudflare" and (
+    not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN
+):
+    raise ValueError(
+        "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required "
+        "when LLM_PROVIDER=cloudflare."
+    )
+
 # Lower cosine distance means greater similarity.
 MAX_DISTANCE = 0.65
 
