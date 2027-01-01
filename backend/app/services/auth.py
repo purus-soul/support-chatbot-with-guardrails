@@ -12,6 +12,8 @@ import threading
 import time
 from contextlib import contextmanager
 from email.message import EmailMessage
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from pathlib import Path
 
 from app import config
@@ -255,12 +257,60 @@ def revoke_session_token(token: str) -> None:
         conn.commit()
 
 
+def _send_otp_via_brevo(email: str, code: str) -> None:
+    """Send OTP through Brevo's HTTPS transactional email API."""
+    minutes = max(1, config.OTP_TTL_SECONDS // 60)
+    payload = {
+        "sender": {
+            "name": config.BREVO_FROM_NAME,
+            "email": config.BREVO_FROM_EMAIL,
+        },
+        "to": [{"email": email}],
+        "subject": "Your Support Assistant Verification Code",
+        "textContent": (
+            f"Your verification code is: {code}\\n\\n"
+            f"This code expires in {minutes} minute(s).\\n"
+            "If you did not request this code, you can safely ignore this email."
+        ),
+    }
+    request = Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "api-key": config.BREVO_API_KEY,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=15) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        logger.warning("Brevo transactional email returned HTTP %s.", exc.code)
+        raise RuntimeError(
+            f"Brevo transactional email request failed with HTTP {exc.code}."
+        ) from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        logger.warning("Brevo transactional email request could not be completed.")
+        raise RuntimeError("Brevo transactional email request failed.") from exc
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise RuntimeError("Brevo returned an invalid email API response.") from exc
+
+    if not isinstance(result, dict) or not result.get("messageId"):
+        raise RuntimeError("Brevo did not confirm transactional email acceptance.")
+
+
 def send_otp_email(email: str, code: str) -> None:
     """
     Deliver the OTP verification code via SMTP over TLS.
     When SMTP_HOST is unset, logs the OTP ONLY if AUTH_DEV_LOG_OTP=true;
     otherwise fails closed.
     """
+    if config.EMAIL_PROVIDER == "brevo":
+        _send_otp_via_brevo(email, code)
+        return
+
     if not config.SMTP_HOST:
         if config.AUTH_DEV_LOG_OTP:
             logger.warning("DEV ONLY - Email OTP for %s: %s", email, code)
