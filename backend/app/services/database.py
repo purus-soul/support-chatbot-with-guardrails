@@ -60,7 +60,7 @@ def connect(backend: str, database_url: str, sqlite_path: Path):
             raise RuntimeError(
                 "PostgreSQL support requires psycopg. Install project requirements."
             ) from exc
-        raw = psycopg.connect(database_url, connect_timeout=10)
+        raw = psycopg.connect(database_url, connect_timeout=10, sslmode="require")
         try:
             raw.execute("SET search_path TO app_private")
         except Exception:
