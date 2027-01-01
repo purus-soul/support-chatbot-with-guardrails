@@ -1,5 +1,4 @@
 import json
-from io import BytesIO
 
 from app import config
 from app.services import cloudflare_ai
