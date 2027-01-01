@@ -69,6 +69,14 @@ ALLOWED_ORIGINS = {
     if origin.strip()
 }
 
+# Database backends. SQLite remains the local default; cloud deployments can use Supabase Postgres.
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+AUTH_DB_BACKEND = os.getenv("AUTH_DB_BACKEND", "sqlite").strip().lower()
+if AUTH_DB_BACKEND not in {"sqlite", "postgres"}:
+    raise ValueError("AUTH_DB_BACKEND must be either sqlite or postgres.")
+if AUTH_DB_BACKEND == "postgres" and not DATABASE_URL:
+    raise ValueError("DATABASE_URL is required when AUTH_DB_BACKEND=postgres.")
+
 # Email OTP authentication settings.
 AUTH_REQUIRED = os.getenv("AUTH_REQUIRED", "false").lower() == "true"
 AUTH_SECRET = os.getenv("AUTH_SECRET", "")
