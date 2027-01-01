@@ -268,8 +268,8 @@ def _send_otp_via_brevo(email: str, code: str) -> None:
         "to": [{"email": email}],
         "subject": "Your Support Assistant Verification Code",
         "textContent": (
-            f"Your verification code is: {code}\\n\\n"
-            f"This code expires in {minutes} minute(s).\\n"
+            f"Your verification code is: {code}\n\n"
+            f"This code expires in {minutes} minute(s).\n"
             "If you did not request this code, you can safely ignore this email."
         ),
     }
