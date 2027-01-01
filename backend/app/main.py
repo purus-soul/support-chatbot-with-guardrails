@@ -12,10 +12,9 @@ from app import config
 from app.config import FRONTEND_DIR, MODEL_NAME
 from app.services import auth, rate_limiter
 from app.services.ollama_service import (
-    _last_response_metadata,
     generate_response,
     get_response_metadata,
-    reset_response_metadata,
+    response_metadata,
 )
 
 
@@ -66,6 +65,32 @@ def _get_client_id(request: Request) -> str:
         return request.client.host
 
     return "unknown"
+
+
+async def _read_body_with_limit(request: Request, max_bytes: int) -> bytes | None:
+    """
+    Stream the raw request body incrementally, rejecting it as soon as it
+    exceeds max_bytes. Returns the body bytes (cached on the request) or
+    None when the body is too large.
+
+    Bounded streaming prevents chunked requests without a Content-Length
+    header from exhausting memory before the limit check runs.
+    """
+    if hasattr(request, "_body"):
+        body: bytes = request._body
+        return body if len(body) <= max_bytes else None
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            return None
+        chunks.append(chunk)
+
+    body = b"".join(chunks)
+    request._body = body
+    return body
 
 
 def _is_origin_allowed(request: Request) -> bool:
@@ -146,6 +171,17 @@ async def security_middleware(request: Request, call_next):
             logger.warning("Rejected cross-origin POST to %s", path)
             return _json_error(403, "Cross-origin request forbidden.", path)
 
+        # Browsers send an Origin header on cross-origin (and same-origin)
+        # POSTs. A cookie-authenticated POST without one is treated as a
+        # CSRF attempt; non-browser clients without a session cookie are
+        # unaffected.
+        if (
+            request.cookies.get(config.AUTH_COOKIE_NAME)
+            and not request.headers.get("origin")
+        ):
+            logger.warning("Rejected cookie-authenticated POST without Origin to %s", path)
+            return _json_error(403, "Cross-origin request forbidden.", path)
+
         content_length = request.headers.get("content-length")
         if content_length is not None:
             try:
@@ -154,9 +190,9 @@ async def security_middleware(request: Request, call_next):
             except ValueError:
                 return _json_error(400, "Invalid Content-Length header.", path)
 
-        # Also enforce limit for chunked bodies without Content-Length.
-        body = await request.body()
-        if len(body) > config.MAX_REQUEST_BODY_BYTES:
+        # Enforce the limit while streaming so chunked bodies without a
+        # Content-Length header cannot exhaust memory before the check.
+        if await _read_body_with_limit(request, config.MAX_REQUEST_BODY_BYTES) is None:
             return _json_error(413, "Request body is too large.", path)
 
         client_id = _get_client_id(request)
@@ -372,38 +408,35 @@ def chat_endpoint(request: ChatRequest, http_request: Request):
             detail="Message contains invalid control characters",
         )
 
-    token = reset_response_metadata()
-    try:
-        answer = generate_response(request.message)
-        metadata = get_response_metadata() or {
-            "response_mode": "unknown",
-            "sources": [],
-            "latency_ms": None,
-        }
+    with response_metadata():
+        try:
+            answer = generate_response(request.message)
+            metadata = get_response_metadata() or {
+                "response_mode": "unknown",
+                "sources": [],
+                "latency_ms": None,
+            }
 
-        return {
-            "question": request.message,
-            "answer": answer,
-            "model": MODEL_NAME,
-            "response_mode": metadata["response_mode"],
-            "sources": metadata["sources"],
-            "latency_ms": metadata["latency_ms"],
-        }
+            return {
+                "question": request.message,
+                "answer": answer,
+                "model": MODEL_NAME,
+                "response_mode": metadata["response_mode"],
+                "sources": metadata["sources"],
+                "latency_ms": metadata["latency_ms"],
+            }
 
-    except ResponseError as error:
-        # Log detailed error server-side; do not leak internal details to clients.
-        logger.error("Ollama ResponseError: %s", error.error)
-        raise HTTPException(
-            status_code=502,
-            detail="Ollama error: The AI service could not process the request.",
-        )
+        except ResponseError as error:
+            # Log detailed error server-side; do not leak internal details to clients.
+            logger.error("Ollama ResponseError: %s", error.error)
+            raise HTTPException(
+                status_code=502,
+                detail="Ollama error: The AI service could not process the request.",
+            )
 
-    except Exception:
-        logger.exception("Unhandled error in /chat endpoint.")
-        raise HTTPException(
-            status_code=503,
-            detail="Could not connect to the local AI model. Check Ollama.",
-        )
-
-    finally:
-        _last_response_metadata.reset(token)
+        except Exception:
+            logger.exception("Unhandled error in /chat endpoint.")
+            raise HTTPException(
+                status_code=503,
+                detail="Could not connect to the local AI model. Check Ollama.",
+            )
