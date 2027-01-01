@@ -52,6 +52,7 @@ services:
       # Writable runtime state for auth.db and shared rate_limit.db only.
       # /app/data/raw remains root-owned and read-only inside the image.
       - app_runtime:/app/data/runtime
+      - chroma_persistent:/app/data/chroma
     environment:
       OLLAMA_HOST: http://ollama:11434
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
@@ -91,7 +92,8 @@ services:
 volumes:
   ollama_models:
   app_runtime:
-
+  chroma_persistent:
+    name: supportchatbotwithguardrail_chroma_recovery
 networks:
   internal_net:
     driver: bridge
