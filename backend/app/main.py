@@ -1,5 +1,5 @@
-from contextlib import asynccontextmanager
 import logging
+from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -16,7 +16,6 @@ from app.services.ollama_service import (
     get_response_metadata,
     response_metadata,
 )
-
 
 logging.basicConfig(
     level=logging.INFO,

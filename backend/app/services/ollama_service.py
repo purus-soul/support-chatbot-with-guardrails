@@ -1,10 +1,13 @@
-from contextvars import ContextVar
 import json
 import logging
 import re
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
-from ollama import Client, chat as _default_ollama_chat
+from ollama import Client
+from ollama import chat as _default_ollama_chat
 
 from app.config import (
     FALLBACK_RESPONSE,
@@ -13,7 +16,6 @@ from app.config import (
     OLLAMA_TIMEOUT_SECONDS,
 )
 from app.services.retrieval import retrieve_context
-
 
 # Kept at module level so tests can monkeypatch ollama_service.chat directly.
 chat = _default_ollama_chat
@@ -68,6 +70,23 @@ def get_response_metadata() -> dict | None:
     """Return metadata recorded during the latest generate_response call."""
     metadata = _last_response_metadata.get()
     return dict(metadata) if metadata is not None else None
+
+
+@contextmanager
+def response_metadata() -> Iterator[None]:
+    """
+    Scope per-request response metadata.
+
+    Resets the ContextVar to None on entry and restores the previous
+    value on exit. Use as a context manager around the chat endpoint's
+    generate_response call so metadata set inside is visible within the
+    block and discarded afterwards.
+    """
+    token = _last_response_metadata.set(None)
+    try:
+        yield
+    finally:
+        _last_response_metadata.reset(token)
 
 
 # --------------------------------------------------
@@ -543,20 +562,20 @@ def answer_known_unavailable_policy(
         (
             ("processing time", "gateway", "payment take", "how long"),
             ("payment gateway processing",),
-            "Payment gateway processing times are not specified in the "
-            "available TechStore policy.",
+            ("Payment gateway processing times are not specified in the "
+             "available TechStore policy."),
         ),
         (
             ("failed payment", "payment fail", "payment failed", "declined"),
             ("failed payment resolution",),
-            "Failed payment resolution procedures are not specified in the "
-            "available TechStore policy.",
+            ("Failed payment resolution procedures are not specified in the "
+             "available TechStore policy."),
         ),
         (
             ("additional payment charge", "payment fee", "extra charge", "surcharge"),
             ("additional payment charges",),
-            "Additional payment charges are not specified in the available "
-            "TechStore policy.",
+            ("Additional payment charges are not specified in the available "
+             "TechStore policy."),
         ),
     )
 
@@ -714,7 +733,7 @@ def verify_response(answer, context):
 
         return supported
 
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - preserve fail-closed fallback
         logger.warning("Response verification failed: %s", error)
         # Fail closed if verification is unavailable.
         return False
@@ -748,7 +767,7 @@ def generate_response(user_message):
             query=user_message,
             n_results=3,
         )
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - preserve fail-closed fallback
         logger.warning("Retrieval failed: %s", error)
         _set_response_metadata(
             "fallback",
@@ -855,7 +874,7 @@ def generate_response(user_message):
 
         answer = response.message.content.strip()
         generation_ms = (time.perf_counter() - generation_start) * 1000
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - preserve fail-closed fallback
         logger.warning("LLM generation failed: %s", error)
         _set_response_metadata(
             "fallback",

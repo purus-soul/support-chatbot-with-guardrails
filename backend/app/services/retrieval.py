@@ -8,14 +8,12 @@ from app.config import (
     COLLECTION_NAME,
     DOCUMENTS_DIR,
     MAX_DISTANCE,
-    PROJECT_ROOT,
 )
 from app.services.chunking import (
     calculate_sha256,
     split_into_chunks,
 )
 from app.services.trusted_sources import TRUSTED_SOURCE_HASHES
-
 
 logger = logging.getLogger(__name__)
 
@@ -122,10 +120,7 @@ def verify_retrieved_chunk(document: str, metadata: dict) -> bool:
 
     actual_chunk_hash = calculate_sha256(document)
 
-    if actual_chunk_hash != stored_chunk_hash:
-        return False
-
-    return True
+    return actual_chunk_hash == stored_chunk_hash
 
 
 def get_collection():
@@ -139,7 +134,7 @@ def get_collection():
             try:
                 _cached_collection.count()
                 return _cached_collection
-            except Exception:
+            except Exception:  # noqa: BLE001 - reconnect if cached collection fails
                 logger.warning("Cached ChromaDB collection unavailable; reconnecting.")
                 _cached_collection = None
 

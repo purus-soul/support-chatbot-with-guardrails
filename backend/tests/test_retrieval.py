@@ -1,5 +1,4 @@
 import pytest
-
 from app.services import retrieval
 from app.services.trusted_sources import TRUSTED_SOURCE_HASHES
 

@@ -1,9 +1,7 @@
-from fastapi.testclient import TestClient
 import pytest
-
 from app import config, main
 from app.services import auth, ollama_service, rate_limiter
-
+from fastapi.testclient import TestClient
 
 STRONG_SECRET = "s" * 48
 
@@ -78,32 +76,48 @@ def test_full_otp_auth_flow_and_logout_revocation(auth_client):
     assert email == "user@example.com"
     assert len(code) == 6 and code.isdigit()
 
-    verify = client.post("/auth/verify-otp", json={"email": email, "code": code})
+    verify = client.post(
+        "/auth/verify-otp",
+        json={"email": email, "code": code},
+        headers={"Origin": "http://testserver"},
+    )
     assert verify.status_code == 200
     assert verify.json() == {"authenticated": True, "email": "user@example.com"}
     assert "httponly" in verify.headers["set-cookie"].lower()
     assert "samesite=lax" in verify.headers["set-cookie"].lower()
 
     # Single-use: OTP cannot be replayed.
-    replay = client.post("/auth/verify-otp", json={"email": email, "code": code})
+    replay = client.post(
+        "/auth/verify-otp",
+        json={"email": email, "code": code},
+        headers={"Origin": "http://testserver"},
+    )
     assert replay.status_code == 401
 
     status = client.get("/auth/status")
     assert status.json()["authenticated"] is True
     assert status.json()["email"] == "user@example.com"
 
-    chat_ok = client.post("/chat", json={"message": "How can I track my order?"})
+    chat_ok = client.post(
+        "/chat",
+        json={"message": "How can I track my order?"},
+        headers={"Origin": "http://testserver"},
+    )
     assert chat_ok.status_code == 200
 
     # Save cookie to verify server-side revocation even if replayed after logout.
     saved_cookie = client.cookies.get(config.AUTH_COOKIE_NAME)
-    logout = client.post("/auth/logout")
+    logout = client.post(
+        "/auth/logout",
+        headers={"Origin": "http://testserver"},
+    )
     assert logout.status_code == 200
 
     client.cookies.set(config.AUTH_COOKIE_NAME, saved_cookie)
     replay_cookie = client.post(
         "/chat",
         json={"message": "Still allowed?"},
+        headers={"Origin": "http://testserver"},
     )
     assert replay_cookie.status_code == 401
 
@@ -154,7 +168,11 @@ def test_tampered_session_cookie_is_rejected(auth_client):
     fake_token = auth.create_session_token("user@example.com")[:-2] + "XX"
     client.cookies.set(config.AUTH_COOKIE_NAME, fake_token)
 
-    resp = client.post("/chat", json={"message": "Hello"})
+    resp = client.post(
+        "/chat",
+        json={"message": "Hello"},
+        headers={"Origin": "http://testserver"},
+    )
     assert resp.status_code == 401
 
 

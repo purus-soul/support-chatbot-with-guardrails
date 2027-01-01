@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 
@@ -6,10 +7,45 @@ DOCUMENTS_DIR = PROJECT_ROOT / "data" / "raw"
 CHROMA_DIR = PROJECT_ROOT / "data" / "chroma"
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
+
+def _env_int(name: str, default: str) -> int:
+    """Parse a positive integer environment variable."""
+    raw = os.getenv(name, default)
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"Environment variable {name} must be an integer, got: {raw!r}"
+        ) from exc
+
+    if value <= 0:
+        raise ValueError(f"Environment variable {name} must be positive.")
+
+    return value
+
+
+def _env_float(name: str, default: str) -> float:
+    """Parse a positive finite float environment variable."""
+    raw = os.getenv(name, default)
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"Environment variable {name} must be a number, got: {raw!r}"
+        ) from exc
+
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(
+            f"Environment variable {name} must be a positive finite number."
+        )
+
+    return value
+
+
 COLLECTION_NAME = "support_knowledge"
 MODEL_NAME = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
-OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "60"))
+OLLAMA_TIMEOUT_SECONDS = _env_float("OLLAMA_TIMEOUT_SECONDS", "60")
 
 # Lower cosine distance means greater similarity.
 MAX_DISTANCE = 0.65
@@ -19,9 +55,9 @@ CHUNK_OVERLAP = 100
 
 # API hardening defaults (safe for local dev; tightened via docker-compose.yml).
 ENABLE_API_DOCS = os.getenv("ENABLE_API_DOCS", "true").lower() == "true"
-MAX_REQUEST_BODY_BYTES = int(os.getenv("MAX_REQUEST_BODY_BYTES", "16384"))
-RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "20"))
-RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+MAX_REQUEST_BODY_BYTES = _env_int("MAX_REQUEST_BODY_BYTES", "16384")
+RATE_LIMIT_REQUESTS = _env_int("RATE_LIMIT_REQUESTS", "20")
+RATE_LIMIT_WINDOW_SECONDS = _env_int("RATE_LIMIT_WINDOW_SECONDS", "60")
 RATE_LIMIT_BACKEND = os.getenv("RATE_LIMIT_BACKEND", "memory").lower()
 RATE_LIMIT_DB_PATH = Path(
     os.getenv("RATE_LIMIT_DB_PATH", str(PROJECT_ROOT / "data" / "rate_limit.db"))
@@ -41,13 +77,13 @@ AUTH_DB_PATH = Path(
 )
 AUTH_COOKIE_NAME = os.getenv("AUTH_COOKIE_NAME", "support_session")
 AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "false").lower() == "true"
-SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", "86400"))
-OTP_TTL_SECONDS = int(os.getenv("OTP_TTL_SECONDS", "600"))
-OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))
-OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv("OTP_RESEND_COOLDOWN_SECONDS", "60"))
-AUTH_OTP_REQUEST_LIMIT = int(os.getenv("AUTH_OTP_REQUEST_LIMIT", "5"))
-AUTH_OTP_VERIFY_LIMIT = int(os.getenv("AUTH_OTP_VERIFY_LIMIT", "10"))
-AUTH_RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("AUTH_RATE_LIMIT_WINDOW_SECONDS", "300"))
+SESSION_TTL_SECONDS = _env_int("SESSION_TTL_SECONDS", "86400")
+OTP_TTL_SECONDS = _env_int("OTP_TTL_SECONDS", "600")
+OTP_MAX_ATTEMPTS = _env_int("OTP_MAX_ATTEMPTS", "5")
+OTP_RESEND_COOLDOWN_SECONDS = _env_int("OTP_RESEND_COOLDOWN_SECONDS", "60")
+AUTH_OTP_REQUEST_LIMIT = _env_int("AUTH_OTP_REQUEST_LIMIT", "5")
+AUTH_OTP_VERIFY_LIMIT = _env_int("AUTH_OTP_VERIFY_LIMIT", "10")
+AUTH_RATE_LIMIT_WINDOW_SECONDS = _env_int("AUTH_RATE_LIMIT_WINDOW_SECONDS", "300")
 ALLOWED_EMAIL_DOMAINS = {
     domain.strip().lower().lstrip("@")
     for domain in os.getenv("ALLOWED_EMAIL_DOMAINS", "").split(",")
@@ -56,7 +92,7 @@ ALLOWED_EMAIL_DOMAINS = {
 
 # SMTP configuration for sending real OTP emails (optional for local dev).
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
-SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_PORT = _env_int("SMTP_PORT", "587")
 SMTP_USERNAME = os.getenv("SMTP_USERNAME", "").strip()
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", "").strip()

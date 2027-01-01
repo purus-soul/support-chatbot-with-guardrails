@@ -1,11 +1,8 @@
 import base64
-from contextlib import contextmanager
-from email.message import EmailMessage
 import hashlib
 import hmac
 import json
 import logging
-from pathlib import Path
 import re
 import secrets
 import smtplib
@@ -13,9 +10,11 @@ import sqlite3
 import ssl
 import threading
 import time
+from contextlib import contextmanager
+from email.message import EmailMessage
+from pathlib import Path
 
 from app import config
-
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +149,7 @@ def is_email_allowed(email: str) -> bool:
 
 
 def _hash_otp(email: str, code: str) -> str:
-    message = f"{email}:{code}".encode("utf-8")
+    message = f"{email}:{code}".encode()
     return hmac.new(_get_signing_secret(), message, hashlib.sha256).hexdigest()
 
 
@@ -228,14 +227,13 @@ def verify_session_token(token: str) -> dict | None:
     if exp <= now:
         return None
 
-    with _store_lock:
-        with _connect_db() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM revoked_sessions WHERE jti = ? AND expires_at > ?",
-                (jti, now),
-            ).fetchone()
-            if row is not None:
-                return None
+    with _store_lock, _connect_db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM revoked_sessions WHERE jti = ? AND expires_at > ?",
+            (jti, now),
+        ).fetchone()
+        if row is not None:
+            return None
 
     return payload
 
@@ -247,14 +245,13 @@ def revoke_session_token(token: str) -> None:
         return
 
     now = time.time()
-    with _store_lock:
-        with _connect_db() as conn:
-            _prune_expired(conn, now)
-            conn.execute(
-                "INSERT OR REPLACE INTO revoked_sessions (jti, expires_at) VALUES (?, ?)",
-                (payload["jti"], float(payload["exp"])),
-            )
-            conn.commit()
+    with _store_lock, _connect_db() as conn:
+        _prune_expired(conn, now)
+        conn.execute(
+            "INSERT OR REPLACE INTO revoked_sessions (jti, expires_at) VALUES (?, ?)",
+            (payload["jti"], float(payload["exp"])),
+        )
+        conn.commit()
 
 
 def send_otp_email(email: str, code: str) -> None:
@@ -326,38 +323,36 @@ def request_otp(email: str) -> bool:
     code_hash = _hash_otp(email, code)
     expires_at = now + config.OTP_TTL_SECONDS
 
-    with _store_lock:
-        with _connect_db() as conn:
-            _prune_expired(conn, now)
-            existing = conn.execute(
-                "SELECT last_sent_at FROM otp_challenges WHERE email = ?",
-                (email,),
-            ).fetchone()
-            if (
-                existing is not None
-                and now - existing[0] < config.OTP_RESEND_COOLDOWN_SECONDS
-            ):
-                logger.info("OTP request suppressed by resend cooldown.")
-                return False
+    with _store_lock, _connect_db() as conn:
+        _prune_expired(conn, now)
+        existing = conn.execute(
+            "SELECT last_sent_at FROM otp_challenges WHERE email = ?",
+            (email,),
+        ).fetchone()
+        if (
+            existing is not None
+            and now - existing[0] < config.OTP_RESEND_COOLDOWN_SECONDS
+        ):
+            logger.info("OTP request suppressed by resend cooldown.")
+            return False
 
-            conn.execute(
-                """
+        conn.execute(
+            """
                 INSERT OR REPLACE INTO otp_challenges
                     (email, code_hash, expires_at, attempts, last_sent_at)
                 VALUES (?, ?, ?, 0, ?)
                 """,
-                (email, code_hash, expires_at, now),
-            )
-            conn.commit()
+            (email, code_hash, expires_at, now),
+        )
+        conn.commit()
 
     try:
         send_otp_email(email, code)
     except Exception:
         # Remove unusable challenge if email delivery fails.
-        with _store_lock:
-            with _connect_db() as conn:
-                conn.execute("DELETE FROM otp_challenges WHERE email = ?", (email,))
-                conn.commit()
+        with _store_lock, _connect_db() as conn:
+            conn.execute("DELETE FROM otp_challenges WHERE email = ?", (email,))
+            conn.commit()
         raise
 
     return True
@@ -377,8 +372,7 @@ def verify_otp(email: str, code: str) -> str | None:
     now = time.time()
     candidate_hash = _hash_otp(email, cleaned_code)
 
-    with _store_lock:
-        with _connect_db() as conn:
+    with _store_lock, _connect_db() as conn:
             _prune_expired(conn, now)
             row = conn.execute(
                 "SELECT code_hash, expires_at, attempts FROM otp_challenges WHERE email = ?",

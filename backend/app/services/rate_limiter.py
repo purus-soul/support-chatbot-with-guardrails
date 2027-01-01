@@ -1,12 +1,11 @@
-from collections import deque
-from contextlib import contextmanager
-from pathlib import Path
 import sqlite3
 import threading
 import time
+from collections import deque
+from contextlib import contextmanager
+from pathlib import Path
 
 from app import config
-
 
 _MAX_TRACKED_CLIENTS = 10_000
 _lock = threading.Lock()
@@ -107,26 +106,25 @@ def _check_sqlite_limit(
     now = time.time()
     cutoff = now - window_seconds
 
-    with _lock:
-        with _connect_db() as conn:
-            conn.execute("DELETE FROM rate_limit_events WHERE ts <= ?", (cutoff,))
-            rows = conn.execute(
-                "SELECT ts FROM rate_limit_events WHERE client_key = ? ORDER BY ts ASC",
-                (client_key,),
-            ).fetchall()
+    with _lock, _connect_db() as conn:
+        conn.execute("DELETE FROM rate_limit_events WHERE ts <= ?", (cutoff,))
+        rows = conn.execute(
+            "SELECT ts FROM rate_limit_events WHERE client_key = ? ORDER BY ts ASC",
+            (client_key,),
+        ).fetchall()
 
-            if len(rows) >= max_requests:
-                oldest_ts = rows[0][0]
-                retry_after = max(1, int(window_seconds - (now - oldest_ts)) + 1)
-                conn.commit()
-                return False, retry_after
-
-            conn.execute(
-                "INSERT INTO rate_limit_events (client_key, ts) VALUES (?, ?)",
-                (client_key, now),
-            )
+        if len(rows) >= max_requests:
+            oldest_ts = rows[0][0]
+            retry_after = max(1, int(window_seconds - (now - oldest_ts)) + 1)
             conn.commit()
-            return True, 0
+            return False, retry_after
+
+        conn.execute(
+            "INSERT INTO rate_limit_events (client_key, ts) VALUES (?, ?)",
+            (client_key, now),
+        )
+        conn.commit()
+        return True, 0
 
 
 def check_rate_limit(

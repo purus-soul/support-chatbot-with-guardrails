@@ -1,9 +1,7 @@
+import pytest
+from app import config, main
 from fastapi.testclient import TestClient
 from ollama import ResponseError
-import pytest
-
-from app import config, main
-
 
 client = TestClient(main.app)
 

@@ -6,7 +6,6 @@ from app.config import (
     CHROMA_DIR,
     COLLECTION_NAME,
     DOCUMENTS_DIR,
-    PROJECT_ROOT,
 )
 from app.services.chunking import (
     calculate_sha256,
@@ -14,7 +13,6 @@ from app.services.chunking import (
     split_into_chunks,
 )
 from app.services.trusted_sources import TRUSTED_SOURCE_HASHES
-
 
 logger = logging.getLogger(__name__)
 
