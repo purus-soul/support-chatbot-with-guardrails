@@ -30,7 +30,7 @@ AUTH_SECRET=[existing strong random secret, at least 32 characters]
 AUTH_COOKIE_SECURE=true
 ```
 
-Use the Supabase **Session pooler** connection details for the application runtime when the hosting platform requires IPv4 connectivity. Copy the URI from Supabase Dashboard → Connect → Session pooler. Ensure the password is URL-encoded if it contains reserved URI characters.
+Use the Supabase **Session pooler** connection details for the application runtime because Render's network is IPv4-only. Copy the URI from Supabase Dashboard → Connect → Session pooler (port 5432). The backend enforces TLS with `sslmode=require`. Ensure the password is URL-encoded if it contains reserved URI characters.
 
 ## Local development
 
