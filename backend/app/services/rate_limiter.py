@@ -10,6 +10,7 @@ from app.services import database
 _MAX_TRACKED_CLIENTS = 10_000
 _lock = threading.Lock()
 _memory_buckets: dict[str, deque[float]] = {}
+_postgres_cleanup_counter = 0
 _active_db_path: Path | None = None
 
 
@@ -139,7 +140,13 @@ def _check_postgres_limit(
     now = time.time()
     cutoff = now - window_seconds
 
+    global _postgres_cleanup_counter
     with _lock, _connect_db() as conn:
+        _postgres_cleanup_counter += 1
+        if _postgres_cleanup_counter >= 100:
+            # Bound storage growth from clients that never return.
+            conn.execute("DELETE FROM rate_limit_events WHERE ts <= ?", (cutoff,))
+            _postgres_cleanup_counter = 0
         conn.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(?, 1))",
             (client_key,),
