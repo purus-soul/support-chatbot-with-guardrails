@@ -431,7 +431,7 @@ def chat_endpoint(request: ChatRequest, http_request: Request):
             logger.error("Local Ollama provider error: %s", error.error)
             raise HTTPException(
                 status_code=502,
-                detail="The configured AI service could not process the request.",
+                detail="Ollama error: The AI service could not process the request.",
             )
 
         except Exception:
