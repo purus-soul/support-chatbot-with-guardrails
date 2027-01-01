@@ -57,6 +57,8 @@ CLOUDFLARE_MODEL_NAME = os.getenv(
     "CLOUDFLARE_MODEL_NAME", "@cf/meta/llama-3.1-8b-instruct"
 )
 CLOUDFLARE_MAX_TOKENS = _env_int("CLOUDFLARE_MAX_TOKENS", "512")
+if LLM_PROVIDER == "cloudflare":
+    MODEL_NAME = CLOUDFLARE_MODEL_NAME
 if LLM_PROVIDER == "cloudflare" and (
     not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN
 ):
