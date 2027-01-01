@@ -15,6 +15,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from app import config
+from app.services import database
 
 logger = logging.getLogger(__name__)
 
@@ -69,31 +70,28 @@ def _db_path() -> Path:
 
 @contextmanager
 def _connect_db():
-    path = _db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=10)
+    conn = database.connect(config.AUTH_DB_BACKEND, config.DATABASE_URL, _db_path())
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS otp_challenges (
-                email TEXT PRIMARY KEY,
-                code_hash TEXT NOT NULL,
-                expires_at REAL NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                last_sent_at REAL NOT NULL
+        if config.AUTH_DB_BACKEND == "sqlite":
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS otp_challenges (
+                    email TEXT PRIMARY KEY,
+                    code_hash TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_sent_at REAL NOT NULL
+                )
+                """
             )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS revoked_sessions (
-                jti TEXT PRIMARY KEY,
-                expires_at REAL NOT NULL
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS revoked_sessions (
+                    jti TEXT PRIMARY KEY,
+                    expires_at REAL NOT NULL
+                )
+                """
             )
-            """
-        )
         yield conn
         conn.commit()
     except Exception:
@@ -111,6 +109,9 @@ def _prune_expired(conn: sqlite3.Connection, now: float) -> None:
 def reset_auth_store(db_path: Path | None = None) -> None:
     """Reset the auth database path and clear stored challenges/revocations."""
     global _active_db_path, _ephemeral_secret
+
+    if config.AUTH_DB_BACKEND == "postgres":
+        raise RuntimeError("reset_auth_store is a local-test helper and cannot clear the cloud database.")
 
     with _store_lock:
         if db_path is not None:
@@ -324,6 +325,8 @@ def request_otp(email: str) -> bool:
     expires_at = now + config.OTP_TTL_SECONDS
 
     with _store_lock, _connect_db() as conn:
+        if config.AUTH_DB_BACKEND == "postgres":
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (email,))
         _prune_expired(conn, now)
         existing = conn.execute(
             "SELECT last_sent_at FROM otp_challenges WHERE email = ?",
@@ -373,6 +376,8 @@ def verify_otp(email: str, code: str) -> str | None:
     candidate_hash = _hash_otp(email, cleaned_code)
 
     with _store_lock, _connect_db() as conn:
+            if config.AUTH_DB_BACKEND == "postgres":
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (email,))
             _prune_expired(conn, now)
             row = conn.execute(
                 "SELECT code_hash, expires_at, attempts FROM otp_challenges WHERE email = ?",
