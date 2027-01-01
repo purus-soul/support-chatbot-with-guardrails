@@ -52,10 +52,9 @@ class CloudflareAIClient:
                 result = json.loads(response.read().decode("utf-8"))
         except HTTPError as exc:
             # Do not include request headers or credentials in logs/errors.
-            body = exc.read(1024).decode("utf-8", errors="replace")
             logger.warning("Cloudflare Workers AI returned HTTP %s.", exc.code)
             raise RuntimeError(
-                f"Cloudflare Workers AI request failed with HTTP {exc.code}: {body[:300]}"
+                f"Cloudflare Workers AI request failed with HTTP {exc.code}."
             ) from exc
         except (URLError, TimeoutError, OSError) as exc:
             logger.warning("Cloudflare Workers AI request could not be completed.")
