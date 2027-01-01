@@ -21,7 +21,9 @@ def _db_path() -> Path:
 @contextmanager
 def _connect_db():
     backend = config.RATE_LIMIT_BACKEND
-    conn = database.connect(backend, config.DATABASE_URL, _db_path())
+    # The reset helper may inspect a prior SQLite file while runtime limiting is in-memory.
+    connection_backend = "sqlite" if backend == "memory" else backend
+    conn = database.connect(connection_backend, config.DATABASE_URL, _db_path())
     try:
         if backend == "sqlite":
             conn.execute(
