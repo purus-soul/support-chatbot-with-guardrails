@@ -427,15 +427,15 @@ def chat_endpoint(request: ChatRequest, http_request: Request):
 
         except ResponseError as error:
             # Log detailed error server-side; do not leak internal details to clients.
-            logger.error("Ollama ResponseError: %s", error.error)
+            logger.error("Local Ollama provider error: %s", error.error)
             raise HTTPException(
                 status_code=502,
-                detail="Ollama error: The AI service could not process the request.",
+                detail="The configured AI service could not process the request.",
             )
 
         except Exception:
             logger.exception("Unhandled error in /chat endpoint.")
             raise HTTPException(
                 status_code=503,
-                detail="Could not connect to the local AI model. Check Ollama.",
+                detail="Could not connect to the configured AI service. Please try again later.",
             )
