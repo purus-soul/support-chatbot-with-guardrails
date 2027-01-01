@@ -10,14 +10,13 @@ from ollama import Client
 from ollama import chat as _default_ollama_chat
 
 from app import config
-from app.services.cloudflare_ai import CloudflareAIClient
-
 from app.config import (
     FALLBACK_RESPONSE,
     MODEL_NAME,
     OLLAMA_HOST,
     OLLAMA_TIMEOUT_SECONDS,
 )
+from app.services.cloudflare_ai import CloudflareAIClient
 from app.services.retrieval import retrieve_context
 
 # Kept at module level so tests can monkeypatch ollama_service.chat directly.
