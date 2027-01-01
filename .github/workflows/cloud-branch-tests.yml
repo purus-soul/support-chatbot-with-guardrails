@@ -3,8 +3,6 @@ name: Cloud branch tests
 on:
   push:
     branches: [cloud-demo]
-  pull_request:
-    branches: [cloud-demo]
 
 permissions:
   contents: read
