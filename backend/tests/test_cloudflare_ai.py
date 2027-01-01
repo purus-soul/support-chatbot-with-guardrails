@@ -68,3 +68,22 @@ def test_cloudflare_chat_rejects_empty_model_response(monkeypatch):
         assert "empty response" in str(exc)
     else:
         raise AssertionError("Expected an empty response to fail closed.")
+
+
+
+def test_cloudflare_chat_serializes_structured_json_response(monkeypatch):
+    monkeypatch.setattr(config, "CLOUDFLARE_ACCOUNT_ID", "account-test")
+    monkeypatch.setattr(config, "CLOUDFLARE_API_TOKEN", "test-token")
+    monkeypatch.setattr(
+        cloudflare_ai,
+        "urlopen",
+        lambda *args, **kwargs: FakeResponse(
+            {"success": True, "result": {"response": {"supported": True}}}
+        ),
+    )
+    client = cloudflare_ai.CloudflareAIClient()
+    response = client.chat(
+        messages=[{"role": "user", "content": "verify this"}],
+        format="json",
+    )
+    assert json.loads(response.message.content) == {"supported": True}
