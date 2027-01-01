@@ -74,7 +74,10 @@ class CloudflareAIClient:
                 + (f" {detail[:300]}" if detail else "")
             )
 
-        content = (result.get("result") or {}).get("response")
+        result_body = result.get("result")
+        content = result_body.get("response") if isinstance(result_body, dict) else None
+        if isinstance(content, (dict, list)):
+            content = json.dumps(content, ensure_ascii=False)
         if not isinstance(content, str) or not content.strip():
             raise RuntimeError("Cloudflare Workers AI returned an empty response.")
 
