@@ -11,6 +11,8 @@ from app.config import (
 )
 from app.services.chunking import (
     calculate_sha256,
+    calculate_source_sha256,
+    normalize_source_text,
     split_into_chunks,
 )
 from app.services.trusted_sources import TRUSTED_SOURCE_HASHES
@@ -88,14 +90,16 @@ def verify_retrieved_chunk(document: str, metadata: dict) -> bool:
     try:
         original_file_bytes = source_path.read_bytes()
 
-        actual_source_hash = calculate_sha256(
+        actual_source_hash = calculate_source_sha256(
             original_file_bytes
         )
 
         if actual_source_hash != expected_source_hash:
             return False
 
-        original_text = original_file_bytes.decode("utf-8")
+        original_text = normalize_source_text(
+            original_file_bytes.decode("utf-8")
+        )
 
     except (OSError, UnicodeDecodeError):
         return False

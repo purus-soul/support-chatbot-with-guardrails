@@ -3,6 +3,21 @@ import hashlib
 from app.config import CHUNK_OVERLAP, CHUNK_SIZE
 
 
+def normalize_source_bytes(content: bytes) -> bytes:
+    """Normalize line endings while preserving all other source bytes."""
+    return content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
+def normalize_source_text(text: str) -> str:
+    """Normalize text line endings for consistent chunk generation."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def calculate_source_sha256(content: bytes) -> str:
+    """Calculate a platform-independent hash of a trusted source file."""
+    return calculate_sha256(normalize_source_bytes(content))
+
+
 def calculate_sha256(content: str | bytes) -> str:
     """Calculate an uppercase SHA-256 hex digest for text or raw bytes."""
     if isinstance(content, str):

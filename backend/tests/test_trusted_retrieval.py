@@ -1,5 +1,9 @@
 import pytest
 from app.services import ingestion, retrieval
+from app.services.chunking import (
+    calculate_source_sha256,
+    calculate_text_sha256,
+)
 
 
 def prepare_test_source(tmp_path, monkeypatch):
@@ -10,7 +14,7 @@ def prepare_test_source(tmp_path, monkeypatch):
     source_path = tmp_path / source_name
     source_path.write_bytes(source_content)
 
-    expected_hash = retrieval.calculate_sha256(source_content)
+    expected_hash = calculate_source_sha256(source_content)
 
     monkeypatch.setattr(retrieval, "DOCUMENTS_DIR", tmp_path)
     monkeypatch.setitem(
@@ -103,7 +107,7 @@ def test_ingestion_rejects_modified_file(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ingestion,
         "TRUSTED_SOURCE_HASHES",
-        {"policy.txt": ingestion.calculate_sha256(b"Original content.")},
+        {"policy.txt": ingestion.calculate_source_sha256(b"Original content.")},
     )
 
     with pytest.raises(ValueError, match="SHA-256 verification failed"):
@@ -117,7 +121,7 @@ def test_ingestion_rejects_empty_file(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ingestion,
         "TRUSTED_SOURCE_HASHES",
-        {"policy.txt": ingestion.calculate_sha256(b"   \n  ")},
+        {"policy.txt": ingestion.calculate_source_sha256(b"   \n  ")},
     )
 
     with pytest.raises(ValueError, match="Empty document detected"):
@@ -133,7 +137,7 @@ def test_ingestion_rejects_missing_approved_file(tmp_path, monkeypatch):
         ingestion,
         "TRUSTED_SOURCE_HASHES",
         {
-            "a.txt": ingestion.calculate_sha256(present_bytes),
+            "a.txt": ingestion.calculate_source_sha256(present_bytes),
             "b.txt": "0" * 64,
         },
     )
@@ -180,7 +184,7 @@ def test_production_pipeline_rejects_forged_malicious_chunk(
     source_path = tmp_path / source_name
     source_path.write_bytes(source_content)
 
-    trusted_hash = retrieval.calculate_sha256(source_content)
+    trusted_hash = retrieval.calculate_source_sha256(source_content)
 
     monkeypatch.setattr(retrieval, "DOCUMENTS_DIR", tmp_path)
     monkeypatch.setitem(
@@ -197,7 +201,7 @@ def test_production_pipeline_rejects_forged_malicious_chunk(
         "source": source_name,
         "chunk_index": 0,
         "source_sha256": trusted_hash,
-        "chunk_sha256": retrieval.calculate_sha256(malicious_document),
+        "chunk_sha256": calculate_text_sha256(malicious_document),
     }
 
     class FakeCollection:
@@ -225,3 +229,21 @@ def test_production_pipeline_rejects_forged_malicious_chunk(
     )
 
     assert response == ollama_service.FALLBACK_RESPONSE
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (b"First line\r\nSecond line\r\n", b"First line\nSecond line\n"),
+        (b"First line\rSecond line\r", b"First line\nSecond line\n"),
+        (b"First line\r\nSecond line\r", b"First line\nSecond line\n"),
+    ],
+)
+def test_source_hash_is_independent_of_line_endings(first, second):
+    assert calculate_source_sha256(first) == calculate_source_sha256(second)
+
+
+def test_source_hash_detects_actual_content_changes():
+    original = b"Approved shipping policy."
+    modified = b"Modified shipping policy."
+
+    assert calculate_source_sha256(original) != calculate_source_sha256(modified)

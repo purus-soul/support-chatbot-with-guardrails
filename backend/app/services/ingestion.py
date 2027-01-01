@@ -8,8 +8,9 @@ from app.config import (
     DOCUMENTS_DIR,
 )
 from app.services.chunking import (
-    calculate_sha256,
+    calculate_source_sha256,
     calculate_text_sha256,
+    normalize_source_text,
     split_into_chunks,
 )
 from app.services.trusted_sources import TRUSTED_SOURCE_HASHES
@@ -35,14 +36,14 @@ def load_documents():
             )
 
         file_bytes = file_path.read_bytes()
-        text = file_bytes.decode("utf-8")
+        text = normalize_source_text(file_bytes.decode("utf-8"))
 
         if not text.strip():
             raise ValueError(
                 f"Empty document detected: {filename}"
             )
 
-        actual_hash = calculate_sha256(file_bytes)
+        actual_hash = calculate_source_sha256(file_bytes)
         expected_hash = TRUSTED_SOURCE_HASHES[filename]
 
         if actual_hash != expected_hash:
