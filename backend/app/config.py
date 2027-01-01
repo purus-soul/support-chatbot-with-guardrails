@@ -120,6 +120,18 @@ ALLOWED_EMAIL_DOMAINS = {
     if domain.strip()
 }
 
+# Email delivery provider. SMTP remains the local default; Brevo uses HTTPS for cloud hosting.
+EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "smtp").strip().lower()
+if EMAIL_PROVIDER not in {"smtp", "brevo"}:
+    raise ValueError("EMAIL_PROVIDER must be either smtp or brevo.")
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
+BREVO_FROM_EMAIL = os.getenv("BREVO_FROM_EMAIL", "").strip()
+BREVO_FROM_NAME = os.getenv("BREVO_FROM_NAME", "TechStore Support").strip()
+if EMAIL_PROVIDER == "brevo" and (not BREVO_API_KEY or not BREVO_FROM_EMAIL):
+    raise ValueError(
+        "BREVO_API_KEY and BREVO_FROM_EMAIL are required when EMAIL_PROVIDER=brevo."
+    )
+
 # SMTP configuration for sending real OTP emails (optional for local dev).
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
 SMTP_PORT = _env_int("SMTP_PORT", "587")
