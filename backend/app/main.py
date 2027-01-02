@@ -285,10 +285,7 @@ def _current_session(request: Request) -> dict | None:
 
 @app.get("/")
 def home():
-    return {
-        "message": "Support Chatbot API is running!",
-        "status": "success",
-    }
+    return FileResponse(FRONTEND_DIR / "index.html")
 
 
 @app.get("/app", include_in_schema=False)
