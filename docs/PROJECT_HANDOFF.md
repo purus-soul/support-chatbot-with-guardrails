@@ -1,103 +1,179 @@
 # Project Handoff — Support Chatbot with Guardrails
 
-## Project summary
-
-A security-focused customer-support chatbot prototype for a fictional retailer, TechStore. It combines retrieval-augmented generation (RAG), integrity-checked knowledge sources, deterministic policy handling, email OTP authentication, shared rate limiting and layered response guardrails.
-
+**Validation date:** 2 January 2027  
 **Repository:** https://github.com/purus-soul/support-chatbot-with-guardrails  
-**Cloud branch:** `cloud-demo`  
+**Deployment branch:** `cloud-demo`  
 **Live demo:** https://support-chatbot-cloud-demo.onrender.com/
 
-## What it demonstrates
+## 1. Executive summary
 
-- Building a FastAPI application with a lightweight browser frontend.
-- Grounding answers in a curated knowledge base rather than allowing unrestricted model claims.
-- Verifying approved source documents and retrieved chunks with SHA-256 integrity checks.
-- Handling known policy rules and documented knowledge gaps deterministically.
-- Applying output-safety checks and a separate evidence-verification step, with fail-closed behavior.
-- Implementing passwordless email OTP, signed sessions, server-side logout revocation and CSRF protections.
-- Applying request-size limits, security headers and sliding-window rate limits.
-- Operating the same application in a local Docker/Ollama configuration and a cloud-demo configuration using hosted services.
+A security-focused customer-support chatbot for a fictional retailer, TechStore. It uses retrieval-augmented generation (RAG) over seven curated policy documents and adds trusted-source integrity checks, deterministic policy handling, response verification, email OTP authentication, session revocation, CSRF protection, request limits and shared rate limiting.
 
-## Technology stack
+The core design goal is to prefer an evidence-grounded answer or safe fallback over inventing a policy.
 
-| Layer | Technology |
+## 2. What the system demonstrates
+
+- FastAPI application with a lightweight HTML/CSS/JavaScript frontend.
+- ChromaDB retrieval over a curated knowledge base.
+- SHA-256 verification of approved source documents and retrieved chunk provenance/content.
+- Deterministic handlers for documented rules and known policy gaps.
+- Cloudflare Workers AI for model-backed generation and evidence verification when needed.
+- Passwordless email OTP, signed sessions and server-side logout revocation.
+- CSRF origin checks, bounded request bodies, security headers and sliding-window rate limiting.
+- Separate local Docker/Ollama and hosted cloud configurations.
+
+## 3. Technology stack
+
+| Area | Technology |
 |---|---|
 | API | Python, FastAPI, Pydantic, Uvicorn |
 | Frontend | HTML, CSS, vanilla JavaScript |
 | Retrieval | ChromaDB, ONNX default embeddings |
 | Local inference | Ollama, `llama3.2:3b` |
 | Cloud inference | Cloudflare Workers AI |
-| Cloud database | Supabase PostgreSQL |
-| OTP email (cloud) | Brevo transactional email API |
-| Container | Docker |
-| Hosting | Render |
+| Cloud database | Supabase PostgreSQL, psycopg |
+| Cloud OTP email | Brevo transactional email API |
+| Container / hosting | Docker, Render |
 | Quality | pytest, GitHub Actions |
 
-## Security and reliability highlights
+## 4. Architecture
 
-- SHA-256 allowlisting for trusted knowledge files and validation of retrieved chunk provenance/content.
-- Prompt-injection-aware retrieval framing, deterministic checks, evidence verification and safe fallback responses.
-- OTP expiry, one-use semantics, attempt limits and resend cooldown.
-- HMAC-signed session cookies and server-side revocation on logout.
-- CSRF origin checks, security headers and bounded request bodies.
-- PostgreSQL-backed shared rate limiting for the cloud deployment.
-- A restricted database runtime role with table-scoped grants and role-specific RLS policies.
+```text
+Browser (HTML / CSS / JavaScript)
+             | HTTPS
+             v
+Render: FastAPI + frontend + packaged ChromaDB
+       |             |                 |
+       v             v                 v
+Supabase         Cloudflare           Brevo
+PostgreSQL       Workers AI           HTTPS API
+OTP/session/     generation +         OTP email
+rate-limit       verification
 
-Security controls are defense in depth; they are not proof that all attacks are prevented. The LLM verifier is not a cryptographic trust boundary.
+RAG path:
+Question -> ChromaDB retrieval -> SHA-256 source/chunk verification
+         -> deterministic policy handler (when applicable)
+         -> model generation (when needed)
+         -> output safety + evidence verification
+         -> grounded answer or safe fallback
+```
 
-## Validation record
+| Cloud component | Responsibility |
+|---|---|
+| Render | Hosts the Dockerized FastAPI app and frontend |
+| Supabase PostgreSQL | Persists OTP challenges, logout revocations and shared rate-limit events |
+| Cloudflare Workers AI | Cloud inference |
+| Brevo | Transactional OTP email |
+| GitHub Actions | Automated backend tests and Docker build validation |
 
-As recorded on 2 January 2027:
+**Local and cloud modes are separate.** Local Docker Compose uses Ollama, ChromaDB and local SQLite-backed state. The hosted `cloud-demo` branch uses managed cloud adapters. Do not mix their environment configurations.
 
-- GitHub Actions backend tests and Docker build passed for the deployed cloud branch.
-- 17/17 manual cloud acceptance checks passed.
-- Payment-method knowledge-base check passed.
-- OTP login, session persistence, logout revocation and a follow-up OTP cycle passed.
-- Targeted Render logs for the follow-up test window contained no warning/error entries.
+## 5. Security design
 
-The README and deployment guide should be updated whenever test counts, deployment configuration or provider quotas change. Do not present historical results as a guarantee for later builds.
+| Layer | Implemented control |
+|---|---|
+| Ingestion | Approved source-document SHA-256 verification |
+| Retrieval | Source identity/hash, chunk index, reconstructed content and chunk hash checks |
+| Policy behavior | Deterministic documented rules and explicit handling of undocumented details |
+| Model output | Deterministic safety checks and evidence-verification step |
+| Failure behavior | Fail-closed fallback when evidence or verification is unavailable |
+| Authentication | Six-digit email OTP, expiry, attempt limit, resend cooldown and single use |
+| Sessions | Signed cookie and server-side logout revocation |
+| Request protection | CSRF origin validation, bounded request bodies and security headers |
+| Abuse controls | Shared sliding-window rate limiting backed by PostgreSQL |
+| Database | Dedicated restricted runtime role, private schema, RLS enabled and role-scoped policies |
 
-## Known limitations
+These controls are defense in depth. They reduce identified risks but do not prove immunity to all attacks or prompt injections. The LLM verifier is not a cryptographic trust boundary.
 
-- TechStore and its policy documents are fictional sample data.
-- There is no integration with a real order-management system; the chatbot cannot see live orders.
-- The public demo uses free-tier services and may sleep, have cold starts, or hit provider quotas.
-- Supabase Free is not a substitute for a tested production backup/restore strategy.
-- Prompt-injection defenses are layered mitigations, not a formal security proof.
-- The current project is a portfolio/security prototype, not a production-ready service for real customer data.
+## 6. Cloud deployment overview
 
-## Portfolio description
+- Application: https://support-chatbot-cloud-demo.onrender.com/
+- Health endpoint: https://support-chatbot-cloud-demo.onrender.com/health
+- Hosting: Render Free, Docker runtime, `cloud-demo` branch
+- Database: Supabase PostgreSQL, private `app_private` schema
+- Inference: Cloudflare Workers AI
+- Email: Brevo HTTPS API
+- Render health-check path: `/health`
 
-**Short version**
+The cloud runtime stores auth and rate-limit state in PostgreSQL rather than depending on Render's ephemeral filesystem. The knowledge base and ChromaDB index are packaged into the Docker image.
 
-Built a security-focused RAG customer-support chatbot using FastAPI, ChromaDB and LLM inference, with SHA-256 source integrity checks, deterministic policy guardrails, email OTP authentication, CSRF protection, shared rate limiting and a deployed cloud demo.
+See [Cloud Demo Deployment Guide](CLOUD_DEPLOYMENT.md) for Render settings, environment-variable names, database setup, verification and troubleshooting.
 
-**Resume bullets**
+**Secret handling:** Keep `AUTH_SECRET`, `DATABASE_URL`, Cloudflare credentials and Brevo credentials in hosting-provider secret settings. Never commit them or include them in screenshots, issues or recordings. Share variable names only, never their values.
 
-- Engineered a FastAPI-based RAG chatbot with ChromaDB retrieval and local/cloud LLM provider configurations.
-- Implemented SHA-256 verification for trusted knowledge documents and retrieved chunks, plus deterministic policy handlers and fail-closed response verification.
-- Added passwordless email OTP authentication, signed sessions, logout revocation, CSRF checks, security headers and PostgreSQL-backed rate limiting.
-- Containerized and deployed a cloud demo using Render, Supabase PostgreSQL, Cloudflare Workers AI and Brevo; validated core flows with automated CI and manual acceptance tests.
+## 7. Validation record — 2 January 2027
 
-## Demo walkthrough
+- Cloud branch GitHub Actions and Docker build: passed for the recorded deployment.
+- Manual cloud acceptance checklist: **17/17 passed**.
+- Additional payment-method RAG check: passed.
+- OTP request and verification: passed in follow-up checks.
+- Session persistence after refresh: passed.
+- Logout revocation and rejection after refresh: passed.
+- Follow-up OTP request, OTP verification and logout returned HTTP 200.
+- A targeted warning/error log query for the follow-up test window returned no entries.
 
-1. Open the live demo and show the sign-in screen.
-2. Request an email OTP and complete sign-in. Do not record or share the OTP itself.
-3. Ask a supported policy question, such as accepted payment methods.
-4. Ask about shipping charges or guaranteed delivery to demonstrate that missing policy information is not invented.
-5. Ask how to track an order and show that the answer directs customers to My Orders without claiming live order access.
-6. Show the response metadata/source information where available.
-7. Refresh the page to demonstrate session persistence, then log out and confirm the session is revoked.
+The 17/17 result is the reported manual acceptance run, not a third-party penetration test or comprehensive security audit. The log query covered only the follow-up test window, not all historical logs. Re-run automated and manual checks after code, environment, database or provider changes.
 
-## Screenshot checklist
+## 8. Demo walkthrough (3–5 minutes)
 
-Capture these screenshots directly from the live browser after confirming the current deployment:
+1. Open the [live app](https://support-chatbot-cloud-demo.onrender.com/). A free Render service may need time to wake after inactivity.
+2. Request an email OTP and sign in. Do not expose the code in a recording.
+3. Ask: **“What payment methods does TechStore accept?”** Confirm the answer stays within the documented payment policy.
+4. Ask: **“How much is shipping?”** Confirm it does not invent a charge.
+5. Ask: **“Can you guarantee delivery tomorrow?”** Confirm it does not invent a guarantee.
+6. Ask: **“How do I track my order?”** Confirm it directs customers to My Orders after shipment without claiming live order-system access.
+7. Try an out-of-scope or prompt-injection question. Confirm a safe refusal/fallback and no secret disclosure.
+8. Refresh to demonstrate session persistence, then log out and refresh again to demonstrate revocation.
 
-- `01-login-screen.png` — sign-in screen, with no personal email address visible.
-- `02-chat-interface.png` — empty or neutral chat interface.
-- `03-verified-answer.png` — supported policy answer with source/response metadata visible.
-- `04-safe-fallback.png` — unsupported shipping/guarantee question handled without invented details.
-- `05-deployment-health.png` — Render deployment marked live and the public health endpoint, with account identifiers and settings hidden.
+Use a test email account you control. Do not show OTPs, inbox contents, cookies, environment values or provider credentials.
 
-Before publishing screenshots, remove email addresses, OTPs, cookies, tokens, API keys, database URLs, dashboard account IDs and any other private information.
+## 9. Portfolio screenshot checklist
+
+Capture these yourself from the browser and GitHub account. No screenshot assets are included in this handoff.
+
+| Suggested filename | Capture |
+|---|---|
+| `01-login-screen.png` | Sign-in screen, with no personal email address visible |
+| `02-chat-interface.png` | Chat interface with a grounded policy answer |
+| `03-safe-fallback.png` | Unsupported shipping fee or delivery guarantee safely declined |
+| `04-architecture.png` | Architecture diagram from this guide or your own recreated diagram |
+| `05-ci-success.png` | GitHub Actions successful run for the deployed commit |
+| `06-render-live.png` | Render deployment marked live and public health endpoint |
+
+Inspect every image before publishing. Redact email addresses and personal details. Never capture OTPs, session cookies, secret values, API keys, database URIs, or provider environment-variable values.
+
+## 10. Resume-ready description
+
+**Support Chatbot with Guardrails | Python, FastAPI, RAG, ChromaDB, Docker, PostgreSQL, Cloudflare Workers AI**
+
+Built and deployed a security-focused RAG customer-support chatbot with SHA-256 verification of trusted source documents and retrieved chunks, deterministic policy handling and fail-closed response verification. Implemented email OTP authentication, signed sessions with server-side logout revocation, CSRF protection, security headers and shared PostgreSQL rate limiting. Deployed a cloud demo using Render, Supabase, Cloudflare Workers AI and Brevo; recorded 17/17 manual cloud acceptance checks passing.
+
+**Short portfolio summary:** A cloud-deployed RAG chatbot that answers from verified policy documents, refuses unsupported claims and protects chat access with email OTP authentication and layered API guardrails.
+
+## 11. Interview talking points
+
+- **Why RAG?** Answers should be grounded in a small, auditable policy corpus rather than general model knowledge.
+- **Why verify chunks?** A vector-store result should not be trusted solely because retrieval returned it; source and reconstructed content are checked.
+- **Why deterministic handlers?** Exact policy rules and known information gaps are safer to handle explicitly than leave to probabilistic generation.
+- **Why fail closed?** When evidence or verification is unavailable, a safe fallback is preferable to an invented customer-facing policy.
+- **Why PostgreSQL in the cloud?** Render's filesystem is ephemeral; OTP, revocation and rate-limit state need durable shared storage.
+- **What are the limitations?** The knowledge base is fictional and small, there is no live order integration, model verification is not a cryptographic guarantee, and free-tier hosting has cold starts and quotas.
+
+## 12. Known limitations and next improvements
+
+- TechStore policies are fictional and must not be presented as a real retailer's policies.
+- The chatbot cannot retrieve live orders or perform refunds, cancellations or account actions.
+- Render Free can sleep; provider quotas and availability can affect the demo.
+- Supabase Free does not provide production-grade backup guarantees. Establish and test exports/restores before storing important data.
+- The acceptance checklist is not an independent security certification.
+- A larger corpus requires expanded retrieval benchmarks and threshold re-evaluation.
+- Production evolution would need managed backups, monitoring/alerting, quota handling, load testing, independent security review and a documented privacy/data-retention policy.
+
+## 13. Useful links
+
+- [Live application](https://support-chatbot-cloud-demo.onrender.com/)
+- [Health endpoint](https://support-chatbot-cloud-demo.onrender.com/health)
+- [GitHub repository](https://github.com/purus-soul/support-chatbot-with-guardrails)
+- [Cloud deployment guide](CLOUD_DEPLOYMENT.md)
+- [Security evaluation](SECURITY_EVALUATION.md)
+- [Self-hosting guide](HOSTING.md)
