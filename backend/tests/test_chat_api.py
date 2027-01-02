@@ -15,11 +15,12 @@ def clear_state(monkeypatch, tmp_path):
     main.reset_rate_limiter()
 
 
-def test_home_endpoint():
+def test_home_endpoint_serves_frontend_html():
     response = client.get("/")
 
     assert response.status_code == 200
-    assert response.json()["status"] == "success"
+    assert "text/html" in response.headers["content-type"]
+    assert "Support Assistant" in response.text
 
 
 def test_health_endpoint():
