@@ -9,12 +9,14 @@ from contextvars import ContextVar
 from ollama import Client
 from ollama import chat as _default_ollama_chat
 
+from app import config
 from app.config import (
     FALLBACK_RESPONSE,
     MODEL_NAME,
     OLLAMA_HOST,
     OLLAMA_TIMEOUT_SECONDS,
 )
+from app.services.cloudflare_ai import CloudflareAIClient
 from app.services.retrieval import retrieve_context
 
 # Kept at module level so tests can monkeypatch ollama_service.chat directly.
@@ -28,6 +30,9 @@ def _call_ollama_chat(**kwargs):
     """
     if chat is not _default_ollama_chat:
         return chat(**kwargs)
+
+    if config.LLM_PROVIDER == "cloudflare":
+        return CloudflareAIClient(timeout=OLLAMA_TIMEOUT_SECONDS).chat(**kwargs)
 
     client = Client(
         host=OLLAMA_HOST,

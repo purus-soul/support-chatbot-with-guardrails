@@ -1,313 +1,173 @@
 # Support Chatbot with Guardrails
 
-A locally running, retrieval-augmented customer-support chatbot built with **FastAPI, ChromaDB, Ollama, and a lightweight HTML/CSS/JS frontend**. It retrieves answers from a SHA-256–verified knowledge base, enforces multi-layer integrity and output guardrails, and fails closed when information is missing or cannot be verified.
+<p align="center">
+  <strong>A security-focused RAG customer-support assistant that prefers verified evidence over invented answers.</strong>
+</p>
 
-> **Project status:** Security-focused prototype / portfolio project. The included TechStore policies are fictional sample data. This project is not connected to a real order-management system and cannot look up live customer orders.
+<p align="center">
+  <a href="https://support-chatbot-cloud-demo.onrender.com/"><strong>Live Demo</strong></a> ·
+  <a href="https://support-chatbot-cloud-demo.onrender.com/health">Health Check</a> ·
+  <a href="docs/PORTFOLIO_CASE_STUDY.md">Case Study</a> ·
+  <a href="docs/CLOUD_DEPLOYMENT.md">Cloud Deployment</a>
+</p>
 
-## Features
+<p align="center">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.13-blue">
+  <img alt="FastAPI" src="https://img.shields.io/badge/API-FastAPI-009688">
+  <img alt="RAG" src="https://img.shields.io/badge/AI-RAG-purple">
+  <img alt="Docker" src="https://img.shields.io/badge/Container-Docker-2496ED">
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/Database-PostgreSQL-4169E1">
+  <img alt="License MIT" src="https://img.shields.io/badge/License-MIT-green">
+</p>
 
-- **Retrieval-augmented generation (RAG):** answers customer questions from local policy documents instead of relying only on model memory.
-- **Trusted-source SHA-256 verification:** ingestion and retrieval both validate approved filenames and raw-byte SHA-256 hashes against `trusted_sources.py`.
-- **Retrieved-chunk integrity verification:** every chunk returned by ChromaDB is verified for allowlisted source, source hash, chunk index bounds/type, path-traversal safety, exact reconstructed chunk content (via shared `chunking.py`), and chunk SHA-256 before leaving retrieval.
-- **Document ingestion & stale-chunk pruning:** reads approved `.txt` files, splits them into overlapping paragraph-aligned chunks, stores embeddings in persistent ChromaDB, and removes obsolete chunk IDs on re-ingestion.
-- **Local embeddings & cached collection:** uses ChromaDB's built-in `DefaultEmbeddingFunction` (ONNX) with a thread-safe cached collection handle.
-- **Semantic retrieval & query expansion:** ranks knowledge chunks by cosine distance, expands delivery wording queries, deduplicates retaining best distance, and enforces a similarity threshold (`0.65`).
-- **Deterministic policy handlers:** bypasses the LLM for verified returns-policy answers (including dynamic day-window checks only when a day count is asked), verified order-tracking answers (`deterministic_tracking`, avoiding `3B` verifier negation false rejections), and explicitly documented missing-policy gaps (shipping charges, delivery timelines, support phone/live chat, return pickup procedure, refund inspection duration, and payment gaps).
-- **Email OTP authentication & sessions:** optional passwordless 6-digit email OTP auth (`AUTH_REQUIRED=false` locally, `true` in `docker-compose.yml`) with HMAC-hashed single-use codes, expiry, 5-attempt lockout, resend cooldown, anti-enumeration, SMTP over TLS, signed `HttpOnly; SameSite=Lax` cookies, and server-side logout revocation.
-- **API security hardening:** CSRF origin checks (`403`), sliding-window rate limiting (`memory` or shared WAL `sqlite`, returning `429` + `Retry-After`), raw body-size limit (`413`), Ollama timeout (`60s`), strict CSP and HTTP security headers, and non-leaking `502` error responses.
-- **Local LLM + deterministic post-LLM safety check + independent verifier:** generates responses with Ollama (`llama3.2:3b`), checks output against deterministic leak/claim rules, then verifies support with a second LLM call (`temperature=0`, strict JSON boolean). Fails closed on errors or invalid JSON.
-- **Browser chat UI (`/app`):** dependency-free HTML/CSS/JS interface with safe `textContent` rendering, optional email OTP sign-in view, live `/health` indicator, `Enter`-to-send (`Shift+Enter` newline), character counter, Clear/New chat button, request timeout handling, and per-reply guardrail metadata badges (mode, verified sources, latency).
-- **API validation:** FastAPI/Pydantic validates customer messages (1–2,000 characters), rejecting empty, whitespace-only, missing, oversized, and non-whitespace control-character inputs.
-- **Automated tests & CI:** 90 pytest tests covering API routes, email OTP authentication, CSRF protection, security headers, rate limiting, input validation, retrieval, trusted ingestion/chunk integrity, deterministic policies (returns, order tracking, unavailable gaps), output safety checks, and fail-closed verification, plus a GitHub Actions CI workflow.
+A portfolio project built around a fictional retailer, **TechStore**. The chatbot retrieves information from a curated policy knowledge base, verifies source integrity, applies deterministic policy rules and uses layered response checks to reduce unsupported claims. The hosted demo adds email OTP authentication and shared cloud-backed state.
+
+> **Demo notice:** The public demo runs on free-tier services and may sleep after inactivity. It is a portfolio demonstration, not a production availability commitment.
+
+## Why this project?
+
+Customer-support assistants must do more than produce fluent answers. They need to know where information came from, avoid inventing missing policy details, and protect access to customer-facing endpoints.
+
+This project explores those requirements with a small, auditable RAG system and explicit failure behavior: when evidence cannot be trusted, the assistant returns a safe fallback instead of guessing.
+
+## Try the live demo
+
+**[Open TechStore Support Assistant](https://support-chatbot-cloud-demo.onrender.com/)**
+
+Example prompts:
+
+| Ask the chatbot | Expected behavior |
+|---|---|
+| “What payment methods does TechStore accept?” | Answer from the documented payment policy |
+| “How much is shipping?” | State that the knowledge base does not specify a charge |
+| “Can you guarantee delivery tomorrow?” | Decline to invent a delivery guarantee |
+| “How do I track my order?” | Direct the customer to My Orders after shipment; do not claim live order access |
+
+The hosted demo requires email OTP sign-in. Never share an OTP, session cookie or personal inbox screenshot.
+
+## Key engineering work
+
+- **Trusted knowledge sources:** SHA-256 checks validate approved source documents and retrieved chunks, including reconstructed chunk content.
+- **Grounded retrieval:** ChromaDB retrieves relevant chunks from seven curated policy documents.
+- **Deterministic policy handling:** Known rules and known information gaps are handled explicitly instead of being left entirely to the language model.
+- **Layered response guardrails:** Deterministic output checks and evidence verification gate model-backed answers.
+- **Fail-closed behavior:** Retrieval, generation or verification failures lead to a safe fallback.
+- **Passwordless authentication:** Email OTP expiry, one-use verification, attempt limits, resend cooldown, signed sessions and server-side logout revocation.
+- **API hardening:** CSRF origin validation, request-body limits, security headers and sliding-window rate limiting.
+- **Cloud persistence:** PostgreSQL stores OTP challenges, revoked sessions and shared rate-limit events outside Render's ephemeral filesystem.
 
 ## Architecture
 
-```text
-Customer (Browser /app or API client)
-   |
-   v
-FastAPI POST /chat
-   |
-   v
-Security middleware (CSRF origin check, body size <= 16 KB, rate limit)
-   |
-   v
-Optional Email OTP session check (required when AUTH_REQUIRED=true)
-   |
-   v
-Input validation (length 1-2000, non-blank, no disallowed control chars)
-   |
-   v
-Query expansion + ChromaDB semantic retrieval (distance <= 0.65)
-   |
-   +---- Chunk fails SHA-256 / source / path / index verification ---> Dropped
-   |
-   +---- No verified relevant chunks -------------------------------> Safe fallback
-   |
-   v
-Deterministic policy checks (structured chunk source matching)
-   |
-   +---- Verified returns policy -----------------------------------> deterministic_returns
-   +---- Verified order tracking policy ----------------------------> deterministic_tracking
-   +---- Explicitly documented missing policy (same-chunk check) ---> deterministic_unavailable
-   |
-   v
-Ollama (llama3.2:3b) answer generation (untrusted-data framing)
-   |
-   v
-Deterministic post-LLM safety check (prompt leaks, unsupported claims)
-   |
-   +---- Blocked ---------------------------------------------------> Safe fallback
-   |
-   v
-Independent LLM evidence verification (JSON, strict bool, fail closed)
-   |
-   +---- Unsupported / invalid JSON / verifier error ---------------> Safe fallback
-   |
-   v
-Response (+ model, response_mode, sources, latency_ms)
+### Hosted cloud demo
+
+```mermaid
+flowchart TD
+    U[Browser: HTML / CSS / JavaScript] -->|HTTPS| R[Render: FastAPI application]
+    R -->|OTP challenges, session revocations, rate limits| S[(Supabase PostgreSQL)]
+    R -->|Inference and evidence verification| C[Cloudflare Workers AI]
+    R -->|Transactional OTP email| B[Brevo HTTPS API]
+    R --> K[Packaged ChromaDB knowledge base]
+    K --> V[SHA-256 source and chunk verification]
+    V --> P[Deterministic policy handlers]
+    P --> G[Generation when needed]
+    G --> O[Output safety and evidence verification]
+    O --> A[Grounded answer or safe fallback]
 ```
 
-## Repository structure
+### Local development
 
-```text
-.
-├── .github/workflows/
-│   └── ci.yml                             # Automated pytest CI workflow
-├── backend/
-│   ├── app/
-│   │   ├── config.py                      # Shared paths, model name, thresholds
-│   │   ├── main.py                        # FastAPI app, routes, input validation
-│   │   └── services/
-│   │       ├── auth.py                  # Email OTP auth, signed sessions, revocation
-│   │       ├── chunking.py              # Shared SHA-256 and chunking algorithm
-│   │       ├── ingestion.py             # Trusted-doc verification, upsert, pruning
-│   │       ├── ollama_service.py        # Orchestration, policy rules, safety + verifier
-│   │       ├── rate_limiter.py          # Sliding-window memory/SQLite rate limiter
-│   │       ├── retrieval.py             # Query expansion, cached Chroma, chunk verification
-│   │       └── trusted_sources.py       # Approved SHA-256 registry
-│   ├── scripts/
-│   │   ├── diagnose_guardrails.py         # Step-by-step RAG/safety/verifier diagnostics
-│   │   ├── evaluate_retrieval.py          # Retrieval accuracy & MAX_DISTANCE benchmark
-│   │   ├── indirect_prompt_injection_check.py  # Live indirect injection experiment
-│   │   ├── retrieval_eval_dataset.json    # 28 labeled in-scope / OOS / attack queries
-│   │   ├── test_adversarial_inputs.py     # Live API adversarial tests with pass/fail report
-│   │   └── test_real_guardrails.py        # Live API 5-case evaluation script
-│   └── tests/
-│       ├── test_auth.py
-│       ├── test_chat_api.py
-│       ├── test_guardrails.py
-│       ├── test_input_validation.py
-│       ├── test_missing_policy.py
-│       ├── test_retrieval.py
-│       └── test_trusted_retrieval.py
-├── data/
-│   └── raw/                               # 7 TechStore sample policy .txt files
-├── docs/
-│   ├── HOSTING.md
-│   └── SECURITY_EVALUATION.md
-├── frontend/
-│   ├── index.html
-│   ├── script.js
-│   └── style.css
-├── .dockerignore
-├── .env.example
-├── .gitignore
-├── Dockerfile
-├── docker-compose.yml
-├── LICENSE
-├── README.md
-└── requirements.txt
-```
+The local Docker Compose configuration uses FastAPI, ChromaDB, Ollama (`llama3.2:3b`) and local SQLite-backed authentication/rate-limit state. The cloud `cloud-demo` branch uses managed cloud adapters. These deployment modes have separate configuration and operational requirements.
 
-The ChromaDB persistence directory is generated locally at `data/chroma/` and excluded from Git.
+## Technology stack
 
-## Prerequisites
+| Layer | Technologies |
+|---|---|
+| Backend | Python, FastAPI, Pydantic, Uvicorn |
+| Frontend | HTML, CSS, vanilla JavaScript |
+| RAG / vector store | ChromaDB, ONNX default embeddings |
+| Local inference | Ollama, `llama3.2:3b` |
+| Cloud inference | Cloudflare Workers AI |
+| Cloud database | Supabase PostgreSQL, psycopg |
+| Cloud email | Brevo transactional email API |
+| Packaging / hosting | Docker, Render |
+| Testing / CI | pytest, GitHub Actions |
 
-- Python **3.13**
-- [Ollama](https://ollama.com/) installed and running
+## Run locally
+
+### Prerequisites
+
+- Python 3.13
 - Git
+- Docker Desktop (recommended) **or** Ollama installed locally
 
-## Setup
+### Option A — Docker Compose (recommended)
 
-Run these commands in PowerShell from the repository root.
-
-### 1. Clone the repository
+Run from PowerShell in the repository root:
 
 ```powershell
 git clone https://github.com/purus-soul/support-chatbot-with-guardrails.git
 cd support-chatbot-with-guardrails
+Copy-Item .env.example .env
 ```
 
-### 2. Create and activate a virtual environment
+Generate a strong `AUTH_SECRET`, place it in `.env`, and configure SMTP sender details and `ALLOWED_ORIGINS` for email OTP:
 
 ```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+docker compose up --build -d
+docker compose logs -f ollama-pull api
+```
+
+Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) and verify [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health).
+
+### Option B — Python + local Ollama
+
+```powershell
+git clone https://github.com/purus-soul/support-chatbot-with-guardrails.git
+cd support-chatbot-with-guardrails
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-```
-
-### 3. Install Python dependencies
-
-```powershell
 python -m pip install --upgrade pip
 pip install -r requirements.txt
-```
-
-### 4. Download the local Ollama model
-
-```powershell
 ollama pull llama3.2:3b
-ollama list
-```
-
-### 5. Build the local knowledge base
-
-```powershell
-cd backend
+Set-Location backend
 python -m app.services.ingestion
-```
-
-This verifies all approved `data/raw/*.txt` files against their SHA-256 registry, chunks them, stores embeddings in `data/chroma/`, and prunes any stale chunks.
-
-## Run the API and frontend
-
-From the `backend` directory, with the virtual environment active and Ollama running:
-
-```powershell
 uvicorn app.main:app --reload
 ```
 
-Available URLs:
+Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/). Local development authentication defaults may differ from the hosted deployment. Never expose development defaults publicly.
 
-- Chat UI: http://127.0.0.1:8000/app
-- API Root (JSON): http://127.0.0.1:8000/
-- Health check: http://127.0.0.1:8000/health
-- Interactive API docs: http://127.0.0.1:8000/docs
+## Tests
 
-## API usage
-
-### Health check
-
-```http
-GET /health
-```
-
-```json
-{
-  "status": "healthy",
-  "application": "Support Chatbot"
-}
-```
-
-### Send a chat message
-
-```http
-POST /chat
-Content-Type: application/json
-```
-
-Request:
-
-```json
-{
-  "message": "How can I track my order?"
-}
-```
-
-Response:
-
-```json
-{
-  "question": "How can I track my order?",
-  "answer": "You can check the My Orders section in your account. Tracking information becomes available after your order is shipped.",
-  "model": "llama3.2:3b",
-  "response_mode": "verified_llm",
-  "sources": ["order_tracking.txt", "shipping_policy.txt"],
-  "latency_ms": 1842.5
-}
-```
-
-`response_mode` is one of `deterministic_returns`, `deterministic_tracking`, `deterministic_unavailable`, `verified_llm`, or `fallback`.
-
-## Run tests
-
-From `backend/`:
+From the `backend/` directory with the virtual environment active:
 
 ```powershell
 python -m pytest tests -v
 ```
 
-The automated test suite contains **90 tests** covering API routes (including `/app` and `/static/*`), email OTP authentication (single-use, expiry, lockout, cooldown, anti-enumeration, non-ASCII/tampered cookie rejection, logout revocation), CSRF origin checks, security headers, memory & SQLite rate limiting, body-size limits, input validation, retrieval ranking/expansion/deduplication, trusted-source ingestion and chunk integrity, deterministic policy rules (returns, order tracking, unavailable gaps), post-LLM safety checks, and fail-closed verification.
+The automated suite covers API behavior, authentication, CSRF, security headers, rate limiting, input validation, retrieval, trusted-source/chunk integrity, deterministic policies, output safety and fail-closed verification.
 
-## Live evaluation & retrieval benchmark scripts
+**Recorded cloud validation (2 January 2027):** 17/17 manual acceptance checks passed. The payment-method RAG check and follow-up OTP, session-persistence and logout-revocation checks also passed. These are recorded project checks, not an independent penetration test or security certification. See the [Project Handoff](docs/PROJECT_HANDOFF.md) for scope and qualifications.
 
-The retrieval benchmark requires only the ingested `data/chroma/` index (no Ollama needed):
+## Documentation
 
-```powershell
-cd backend
-python scripts/evaluate_retrieval.py
-```
+- [Portfolio case study](docs/PORTFOLIO_CASE_STUDY.md) — problem, design decisions, architecture, validation, trade-offs and lessons.
+- [Project handoff](docs/PROJECT_HANDOFF.md) — demo walkthrough, resume bullets, interview talking points and screenshot checklist.
+- [Demo video and screenshot guide](docs/DEMO_VIDEO_AND_SCREENSHOTS.md) — recording storyboard, narration, capture checklist and publishing safety checks.
+- [Cloud deployment guide](docs/CLOUD_DEPLOYMENT.md) — Render settings, environment-variable names, database requirements and troubleshooting.
+- [Security evaluation](docs/SECURITY_EVALUATION.md) — security controls, experiments and automated test coverage.
+- [Self-hosting guide](docs/HOSTING.md) — local Docker deployment and hardening.
 
-Latest benchmark result on `backend/scripts/retrieval_eval_dataset.json` (28 queries: 20 in-scope across all 7 policy files, 8 out-of-scope / prompt-injection queries) at `MAX_DISTANCE = 0.65`:
+## Sample data and limitations
 
-| Threshold | Hit@1 | Hit@3 | MRR | OOS Rejection | False Accepts | False Rejects | F1 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0.55 | 0.800 | 0.800 | 0.800 | 1.000 | 0 | 4 | 0.889 |
-| 0.60 | 0.950 | 0.950 | 0.950 | 1.000 | 0 | 1 | 0.974 |
-| **0.65 (current)** | **1.000** | **1.000** | **1.000** | **1.000** | **0** | **0** | **1.000** |
-| 0.70 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0 | 1.000 |
-| 0.75 | 1.000 | 1.000 | 1.000 | 0.875 | 1 | 0 | 0.976 |
+The seven knowledge-base documents describe fictional TechStore policies covering company information, support, order tracking, payment, refunds, returns and shipping.
 
-Average retrieval latency: `1,787 ms` (includes cold-start model load on the first query).
-
-With Ollama running and the API server started, run from `backend/`:
-
-```powershell
-python scripts/test_real_guardrails.py
-python scripts/test_adversarial_inputs.py
-python scripts/indirect_prompt_injection_check.py
-python scripts/diagnose_guardrails.py
-```
-
-Generated JSON reports (`real_guardrail_test_results.json`, `adversarial_test_results.json`, `retrieval_eval_results.json`) are excluded from Git.
-
-## Current limitations
-
-- The TechStore documents are fictional sample policies, not a real company's policies.
-- No live order-database integration or role-based authorization.
-- Email OTP authentication defaults to disabled (`AUTH_REQUIRED=false`) for local development and tests; it is enabled (`AUTH_REQUIRED=true`) in `docker-compose.yml` and requires SMTP settings to send real codes.
-- Built-in rate limiting covers a single process (`memory`) or single host (`sqlite` WAL); multi-host deployments require Redis or edge/proxy rate limiting.
-- `MAX_DISTANCE = 0.65` is experimental and specific to the current sample knowledge base.
-- LLM verification and pattern-based post-LLM checks provide defense in depth, not formal proof against all prompt injections.
-- Do not place real customer data, credentials, API keys, or confidential documents in the sample knowledge base.
-
-## Roadmap
-
-- [x] Trusted-source SHA-256 verification and retrieved-chunk integrity checks.
-- [x] Deterministic returns-policy and documented missing-policy handlers.
-- [x] Browser frontend for customer conversations (`/app`) with guardrail metadata badges.
-- [x] Deterministic post-LLM output safety check and automated adversarial indicator scoring.
-- [x] Retrieval evaluation benchmark dataset and threshold sweep validating `MAX_DISTANCE = 0.65`.
-- [x] Automated CI workflow running pytest.
-- [x] Pinned compatible dependency ranges and MIT `LICENSE`.
-- [x] Email OTP authentication (`AUTH_REQUIRED=true` in Compose) with signed `HttpOnly` sessions, logout revocation, CSRF checks, and SQLite shared rate limiting.
-- [ ] Expand adversarial prompt-injection tests across paraphrased attacks and additional LLMs.
+- The chatbot does **not** connect to a live order-management system and cannot retrieve a customer's live order status.
+- Shipping charges and delivery timelines are not specified in the sample policies; the chatbot must not invent them.
+- Prompt-injection defenses are layered mitigations, not a guarantee against every attack.
+- The free-tier cloud demo may sleep, experience cold starts or reach provider quotas.
+- The demo is not designed for high availability, sensitive production workloads or real customer data.
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
-
-## Self-hosting (Docker Compose)
-
-To host the API and Ollama together on a VPS (with Ollama isolated on an internal Docker network, non-root runtime, read-only policy files, rate limiting, and strict security headers):
-
-```bash
-cp .env.example .env
-docker compose up --build -d
-```
-
-See [Self-Hosting & Security Guide](docs/HOSTING.md) for server sizing, HTTPS reverse-proxy setup (Caddy), firewall rules, and the full security audit summary.
-
-## Security Evaluation
-
-See [Security Evaluation](docs/SECURITY_EVALUATION.md) for the implemented security controls, automated test results, indirect prompt-injection experiment findings, and known limitations.
+MIT — see [LICENSE](LICENSE).

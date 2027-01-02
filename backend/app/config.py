@@ -47,6 +47,19 @@ MODEL_NAME = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 OLLAMA_TIMEOUT_SECONDS = _env_float("OLLAMA_TIMEOUT_SECONDS", "60")
 
+# LLM provider. Ollama remains the local default; Cloudflare is for cloud hosting.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
+if LLM_PROVIDER not in {"ollama", "cloudflare"}:
+    raise ValueError("LLM_PROVIDER must be either ollama or cloudflare.")
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "")
+CLOUDFLARE_MODEL_NAME = os.getenv(
+    "CLOUDFLARE_MODEL_NAME", "@cf/meta/llama-3.1-8b-instruct"
+)
+CLOUDFLARE_MAX_TOKENS = _env_int("CLOUDFLARE_MAX_TOKENS", "512")
+if LLM_PROVIDER == "cloudflare":
+    MODEL_NAME = CLOUDFLARE_MODEL_NAME
+
 # Lower cosine distance means greater similarity.
 MAX_DISTANCE = 0.65
 
@@ -69,6 +82,14 @@ ALLOWED_ORIGINS = {
     if origin.strip()
 }
 
+# Database backends. SQLite remains the local default; cloud deployments can use Supabase Postgres.
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+AUTH_DB_BACKEND = os.getenv("AUTH_DB_BACKEND", "sqlite").strip().lower()
+if AUTH_DB_BACKEND not in {"sqlite", "postgres"}:
+    raise ValueError("AUTH_DB_BACKEND must be either sqlite or postgres.")
+if RATE_LIMIT_BACKEND not in {"memory", "sqlite", "postgres"}:
+    raise ValueError("RATE_LIMIT_BACKEND must be memory, sqlite, or postgres.")
+
 # Email OTP authentication settings.
 AUTH_REQUIRED = os.getenv("AUTH_REQUIRED", "false").lower() == "true"
 AUTH_SECRET = os.getenv("AUTH_SECRET", "")
@@ -90,6 +111,14 @@ ALLOWED_EMAIL_DOMAINS = {
     if domain.strip()
 }
 
+# Email delivery provider. SMTP remains the local default; Brevo uses HTTPS for cloud hosting.
+EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "smtp").strip().lower()
+if EMAIL_PROVIDER not in {"smtp", "brevo"}:
+    raise ValueError("EMAIL_PROVIDER must be either smtp or brevo.")
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
+BREVO_FROM_EMAIL = os.getenv("BREVO_FROM_EMAIL", "").strip()
+BREVO_FROM_NAME = os.getenv("BREVO_FROM_NAME", "TechStore Support").strip()
+
 # SMTP configuration for sending real OTP emails (optional for local dev).
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
 SMTP_PORT = _env_int("SMTP_PORT", "587")
@@ -98,6 +127,32 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", "").strip()
 SMTP_USE_SSL = os.getenv("SMTP_USE_SSL", "false").lower() == "true"
 AUTH_DEV_LOG_OTP = os.getenv("AUTH_DEV_LOG_OTP", "false").lower() == "true"
+
+def validate_runtime_config() -> None:
+    """Validate cloud-only credentials at app startup, not during image builds."""
+    if (
+        AUTH_DB_BACKEND == "postgres"
+        or RATE_LIMIT_BACKEND == "postgres"
+    ) and not DATABASE_URL:
+        raise RuntimeError(
+            "DATABASE_URL is required when a PostgreSQL backend is selected."
+        )
+
+    if LLM_PROVIDER == "cloudflare" and (
+        not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN
+    ):
+        raise RuntimeError(
+            "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required "
+            "when LLM_PROVIDER=cloudflare."
+        )
+
+    if EMAIL_PROVIDER == "brevo" and (
+        not BREVO_API_KEY or not BREVO_FROM_EMAIL
+    ):
+        raise RuntimeError(
+            "BREVO_API_KEY and BREVO_FROM_EMAIL are required when EMAIL_PROVIDER=brevo."
+        )
+
 
 FALLBACK_RESPONSE = (
     "I don't have enough verified information in the "

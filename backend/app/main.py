@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    config.validate_runtime_config()
     auth.validate_auth_config()
     yield
 
@@ -284,10 +285,7 @@ def _current_session(request: Request) -> dict | None:
 
 @app.get("/")
 def home():
-    return {
-        "message": "Support Chatbot API is running!",
-        "status": "success",
-    }
+    return FileResponse(FRONTEND_DIR / "index.html")
 
 
 @app.get("/app", include_in_schema=False)
@@ -427,7 +425,7 @@ def chat_endpoint(request: ChatRequest, http_request: Request):
 
         except ResponseError as error:
             # Log detailed error server-side; do not leak internal details to clients.
-            logger.error("Ollama ResponseError: %s", error.error)
+            logger.error("Local Ollama provider error: %s", error.error)
             raise HTTPException(
                 status_code=502,
                 detail="Ollama error: The AI service could not process the request.",
@@ -437,5 +435,5 @@ def chat_endpoint(request: ChatRequest, http_request: Request):
             logger.exception("Unhandled error in /chat endpoint.")
             raise HTTPException(
                 status_code=503,
-                detail="Could not connect to the local AI model. Check Ollama.",
+                detail="Could not connect to the configured AI service. Please try again later.",
             )
