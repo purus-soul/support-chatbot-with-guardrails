@@ -153,6 +153,7 @@ The automated suite covers API behavior, authentication, CSRF, security headers,
 
 - [Portfolio case study](docs/PORTFOLIO_CASE_STUDY.md) — problem, design decisions, architecture, validation, trade-offs and lessons.
 - [Project handoff](docs/PROJECT_HANDOFF.md) — demo walkthrough, resume bullets, interview talking points and screenshot checklist.
+- [Demo video and screenshot guide](docs/DEMO_VIDEO_AND_SCREENSHOTS.md) — recording storyboard, narration, capture checklist and publishing safety checks.
 - [Cloud deployment guide](docs/CLOUD_DEPLOYMENT.md) — Render settings, environment-variable names, database requirements and troubleshooting.
 - [Security evaluation](docs/SECURITY_EVALUATION.md) — security controls, experiments and automated test coverage.
 - [Self-hosting guide](docs/HOSTING.md) — local Docker deployment and hardening.
